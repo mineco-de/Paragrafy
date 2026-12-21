@@ -6,7 +6,7 @@ declare(strict_types=1);
 
 // CalVer: JAHR.MONAT.BUILD - BUILD zaehlt Releases innerhalb des Monats hoch (startet bei 1).
 // Siehe CHANGELOG.md fuer die Aenderungen je Version.
-define('PARAGRAFY_VERSION', '2026.11.3');
+define('PARAGRAFY_VERSION', '2026.12.1');
 define('PARAGRAFY_DIR', __DIR__);
 // Where persistent data (DB, config, backups, .env) lives. Defaults to the
 // code directory (bare-metal installs); set PARAGRAFY_DATA_DIR to point this
@@ -3061,8 +3061,26 @@ function import_project_backup(PDO $db, string $tmpPath, int $targetProjectId): 
  * $accent is the project's brand_color (hex) and drives primary buttons/links.
  */
 function theme_head_tags(): string {
-    return '<link rel="preconnect" href="https://fonts.googleapis.com">'
-        . '<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">'
+    // Self-hosted (no request to Google Fonts: the IP would be transmitted to Google).
+    // Variable woff2 from @fontsource-variable (SIL OFL 1.1), latin + latin-ext.
+    $faces = [
+        ['Plus Jakarta Sans', 'plus-jakarta-sans', '500 800'],
+        ['IBM Plex Sans', 'ibm-plex-sans', '400 600'],
+    ];
+    $ranges = [
+        'latin' => 'U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD',
+        'latin-ext' => 'U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF',
+    ];
+    $css = '';
+    foreach ($faces as [$family, $file, $weights]) {
+        foreach ($ranges as $subset => $range) {
+            $css .= '@font-face{font-family:"' . $family . '";font-style:normal;font-display:swap;font-weight:' . $weights
+                . ';src:url("/assets/fonts/' . $file . '-' . $subset . '-wght.woff2") format("woff2");unicode-range:' . $range . '}';
+        }
+    }
+    return '<link rel="preload" href="/assets/fonts/plus-jakarta-sans-latin-wght.woff2" as="font" type="font/woff2" crossorigin>'
+        . '<link rel="preload" href="/assets/fonts/ibm-plex-sans-latin-wght.woff2" as="font" type="font/woff2" crossorigin>'
+        . '<style>' . $css . '</style>'
         . '<script>(function(){try{var t=localStorage.getItem("paragrafy_theme");if(t==="light"||t==="dark"){document.documentElement.setAttribute("data-theme",t);}}catch(e){}})();</script>';
 }
 

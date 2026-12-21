@@ -8,6 +8,13 @@ Versioning follows **CalVer** (`YEAR.MONTH.BUILD`) instead of SemVer:
 `1` at the start of every month. Changes before `2026.9.1` were not captured
 retroactively — see the git history for those.
 
+## [2026.12.1] - 2026-12-21
+
+### Fixed
+- Privacy: the public pages and the embed no longer load Plus Jakarta Sans / IBM Plex Sans from
+  Google Fonts (which transmitted visitor IPs to Google). Both fonts are now self-hosted
+  (`assets/fonts/`, variable woff2, latin + latin-ext, SIL OFL) with preload and `font-display: swap`.
+
 ## [2026.11.3] - 2026-11-20
 
 ### Fixed
