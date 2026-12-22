@@ -1143,7 +1143,6 @@ function render_consent_js(?array $project): void {
 (function () {
     var CONSENT_KEY = 'paragrafy_consent';
     var CONSENT_ID_KEY = 'paragrafy_consent_id';
-    try { if (localStorage.getItem(CONSENT_KEY)) return; } catch (e) {}
 
     var brand = <?= $brandJs ?>;
     var text = <?= $textJs ?>;
@@ -1160,8 +1159,7 @@ function render_consent_js(?array $project): void {
         '.paragrafy-consent-bar a{color:#fff;text-decoration:underline}' +
         '.paragrafy-consent-actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}' +
         '.paragrafy-consent-actions button{border:none;border-radius:8px;padding:8px 14px;font-size:12.5px;font-weight:700;cursor:pointer;font-family:inherit}' +
-        '.paragrafy-consent-decline{background:transparent !important;color:#fff;border:1px solid rgba(255,255,255,.3) !important}' +
-        '.paragrafy-consent-accept{background:' + brand + ';color:#fff}';
+        '.paragrafy-consent-actions button{flex:1 1 160px;background:' + brand + ';color:#fff}';
     document.head.appendChild(style);
 
     var bar = document.createElement('div');
@@ -1193,7 +1191,25 @@ function render_consent_js(?array $project): void {
     actions.appendChild(acceptBtn);
     bar.appendChild(textEl);
     bar.appendChild(actions);
-    document.body.appendChild(bar);
+
+    function current() {
+        try { return localStorage.getItem(CONSENT_KEY); } catch (e) { return null; }
+    }
+    function open() {
+        document.body.appendChild(bar);
+    }
+    // Fuer den Widerruf: window.paragrafyConsent.open() oder ein Link auf #cookie-settings.
+    window.paragrafyConsent = { open: open, get: current };
+    document.addEventListener('click', function (e) {
+        var trigger = e.target.closest ? e.target.closest('a[href$="#cookie-settings"], [data-paragrafy-consent]') : null;
+        if (!trigger) return;
+        e.preventDefault();
+        open();
+        declineBtn.focus();
+    });
+    if (!current()) {
+        if (document.body) { open(); } else { document.addEventListener('DOMContentLoaded', open); }
+    }
 
     function setConsent(value) {
         try { localStorage.setItem(CONSENT_KEY, value); } catch (e) {}
