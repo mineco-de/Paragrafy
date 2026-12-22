@@ -657,7 +657,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         log_audit($projectId, $auditName, t('admin.common.audit.settings_updated'));
-        header("Location: /admin/settings?project_id=$projectId&msg=saved");
+        $savedTab = ['save_cookie_banner' => 'consent', 'save_consent_log' => 'consent', 'save_email' => 'integrations', 'save_webhook' => 'integrations'][$action] ?? 'project';
+        header("Location: /admin/settings?project_id=$projectId&tab=$savedTab&msg=saved");
         exit;
     }
 
@@ -1626,7 +1627,7 @@ function render_matrix_view(PDO $db, array $project, array $projects): void {
                 <div class="pg-content">
                     <div style="display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:28px;gap:20px;flex-wrap:wrap">
                         <div>
-                            <h1 style="font-size:26px;font-weight:800;margin:0 0 6px;"><?= htmlspecialchars($project['name']) ?></h1>
+                            <h1 class="pg-page-title" style="margin-bottom:6px"><?= htmlspecialchars($project['name']) ?></h1>
                             <div style="font-size:13px;color:var(--text-muted);display:flex;gap:14px;flex-wrap:wrap">
                                 <span><?= htmlspecialchars(t('admin.matrix.domain_label')) ?> <strong style="color:var(--text);font-weight:600"><?= htmlspecialchars($project['domain']) ?></strong></span>
                                 <span style="color:var(--border-strong)">&middot;</span>
@@ -2011,6 +2012,20 @@ function render_settings_view(PDO $db, array $project, array $projects): void {
     $cronHost = $_SERVER['HTTP_HOST'] ?? $project['domain'];
     $cronBase = $cronScheme . '://' . $cronHost;
     $queueSummary = webhook_queue_summary($db, $project['id']);
+    $settingsTabs = ['project', 'consent', 'integrations', 'backup', 'appearance'];
+    // Weiterleitungen nach einer Aktion nennen nur ?msg=..., die Meldung steht in der Karte des passenden Tabs.
+    $tabByMsg = [
+        'backup_created' => 'backup', 'backup_failed' => 'backup', 'restore_success' => 'backup', 'restore_failed' => 'backup',
+        'project_import_failed' => 'backup', 'project_import_success' => 'backup',
+        'managed_cloud_blocked' => 'backup', 'cron_secret_regenerated' => 'backup',
+        'queue_processed' => 'integrations', 'logs_cleared' => 'integrations', 'locale_saved' => 'appearance',
+    ];
+    $settingsTab = $_GET['tab'] ?? '';
+    if (!in_array($settingsTab, $settingsTabs, true)) {
+        $settingsTab = $tabByMsg[is_string($_GET['msg'] ?? null) ? $_GET['msg'] : ''] ?? 'project';
+    }
+    // Alle Karten bleiben im HTML (die Scripts greifen darauf zu), nur der aktive Tab ist sichtbar.
+    $hideUnless = static fn(string $tab): string => $tab === $settingsTab ? '' : ' hidden';
     $isManagedCloud = !empty(get_config()['managed_cloud']);
     $isDemo = !empty(get_config()['is_demo']);
     $isLockedInstance = $isManagedCloud || $isDemo;
@@ -2034,16 +2049,11 @@ function render_settings_view(PDO $db, array $project, array $projects): void {
             /* Webhook Log Table */
             .log-table { width: 100%; border-collapse: collapse; margin-top: 1rem; font-size: 13px; }
             .log-table th, .log-table td { padding: 10px 0; border-bottom: 1px solid var(--border-soft); text-align: left; }
-            .log-table th { color: var(--text-faint); font-weight: 700; font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; }
-            .status-badge { padding: 3px 8px; border-radius: var(--radius-sm); border: 1px solid currentColor; font-weight: 600; font-family: 'JetBrains Mono', monospace; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+            .log-table th { color: var(--text-faint); font-weight: 700; font-size: 13px; }
+            .status-badge { padding: 2px 10px; border-radius: 99px; border: 1px solid currentColor; font-weight: 600; font-size: 12.5px; }
             .status-200 { background: transparent; color: var(--green); }
             .status-err { background: transparent; color: var(--red); }
             .payload-preview { font-family: 'JetBrains Mono', monospace; font-size: 12px; color: var(--text-muted); max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-            .pg-theme-toggle { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius); overflow: hidden; }
-            .pg-theme-toggle button { border: none; background: var(--card); color: var(--text-muted); padding: 8px 16px; font-size: 13px; font-weight: 600; cursor: pointer; font-family: 'Inter', sans-serif; }
-            .pg-theme-toggle button + button { border-left: 1px solid var(--border-strong); }
-            .pg-theme-toggle button.active { background: var(--accent-bg); color: var(--accent); }
         </style>
     </head>
     <body>
@@ -2056,24 +2066,32 @@ function render_settings_view(PDO $db, array $project, array $projects): void {
                 </div>
 
                 <div class="pg-content" style="max-width:840px">
+                    <h1 class="pg-page-title" style="margin-bottom:8px"><?= htmlspecialchars(t('admin.settings.crumb')) ?></h1>
+                    <nav class="pg-tabs" aria-label="<?= htmlspecialchars(t('admin.settings.crumb')) ?>">
+                        <?php foreach ($settingsTabs as $tabKey): ?>
+                            <a href="/admin/settings?project_id=<?= (int)$project['id'] ?>&amp;tab=<?= $tabKey ?>"<?= $tabKey === $settingsTab ? ' class="active" aria-current="page"' : '' ?>><?= htmlspecialchars(t('admin.settings.tab.' . $tabKey)) ?></a>
+                        <?php endforeach; ?>
+                    </nav>
                     <?php $settingsMsg = (string)($_GET['msg'] ?? ''); ?>
                     <?php if ($settingsMsg === 'saved'): ?>
                         <div class="pg-alert pg-alert-green"><div><?= htmlspecialchars(t('admin.settings.flash.saved')) ?></div></div>
                     <?php elseif (in_array($settingsMsg, ['domain_invalid', 'domain_exists', 'website_invalid'], true)): ?>
                         <div class="pg-alert pg-alert-red"><div><?= htmlspecialchars(t('admin.settings.flash.' . $settingsMsg)) ?></div></div>
                     <?php endif; ?>
-                    <div class="pg-card pg-card-pad">
+                    <div class="pg-card pg-card-pad"<?= $hideUnless('appearance') ?>>
                         <h2><?= htmlspecialchars(t('admin.settings.appearance.heading')) ?></h2>
                         <p class="pg-card-sub" style="margin-bottom:16px"><?= htmlspecialchars(t('admin.settings.appearance.subtitle')) ?></p>
-                        <div class="pg-theme-toggle" id="themeToggle">
-                            <button type="button" data-theme-choice="light"><?= htmlspecialchars(t('admin.settings.appearance.light')) ?></button>
-                            <button type="button" data-theme-choice="dark"><?= htmlspecialchars(t('admin.settings.appearance.dark')) ?></button>
-                            <button type="button" data-theme-choice="auto"><?= htmlspecialchars(t('admin.settings.appearance.auto')) ?></button>
-                        </div>
+                        <?= render_theme_switch() ?>
                     </div>
 
-                    <?php if (!empty($_SESSION['paragrafy_user_id'])): ?>
-                    <div class="pg-card pg-card-pad">
+                    <?php if (empty($_SESSION['paragrafy_user_id'])): ?>
+                    <div class="pg-card pg-card-pad"<?= $hideUnless('appearance') ?>>
+                        <h2><?= htmlspecialchars(t('admin.settings.locale.heading')) ?></h2>
+                        <p class="pg-card-sub" style="margin-bottom:16px"><?= htmlspecialchars(t('admin.settings.locale.browser_subtitle')) ?></p>
+                        <?= render_locale_switch() ?>
+                    </div>
+                    <?php else: ?>
+                    <div class="pg-card pg-card-pad"<?= $hideUnless('appearance') ?>>
                         <h2><?= htmlspecialchars(t('admin.settings.locale.heading')) ?></h2>
                         <p class="pg-card-sub" style="margin-bottom:16px"><?= htmlspecialchars(t('admin.settings.locale.subtitle')) ?></p>
                         <?php if (($_GET['msg'] ?? '') === 'locale_saved'): ?>
@@ -2093,7 +2111,7 @@ function render_settings_view(PDO $db, array $project, array $projects): void {
                     </div>
                     <?php endif; ?>
 
-                    <div class="pg-card pg-card-pad">
+                    <div class="pg-card pg-card-pad"<?= $hideUnless('backup') ?>>
                         <?php if ($isManagedCloud): ?>
                             <h2><?= htmlspecialchars(t('admin.settings.automation.cloud_heading')) ?></h2>
                             <p class="pg-card-sub"><?= htmlspecialchars(t('admin.settings.automation.cloud_subtitle')) ?></p>
@@ -2138,7 +2156,7 @@ function render_settings_view(PDO $db, array $project, array $projects): void {
                         <?php endif; ?>
                     </div>
 
-                    <div class="pg-card pg-card-pad">
+                    <div class="pg-card pg-card-pad"<?= $hideUnless('project') ?>>
                         <h2 style="margin-bottom:18px"><?= t('admin.settings.project.heading') ?></h2>
                         <form method="post">
                             <?= csrf_field() ?>
@@ -2201,7 +2219,7 @@ function render_settings_view(PDO $db, array $project, array $projects): void {
                         </form>
                     </div>
 
-                    <div class="pg-card pg-card-pad">
+                    <div class="pg-card pg-card-pad"<?= $hideUnless('consent') ?>>
                         <h2><?= htmlspecialchars(t('admin.settings.cookie.heading')) ?></h2>
                         <p class="pg-card-sub" style="margin-bottom:16px"><?= t('admin.settings.cookie.subtitle') ?></p>
                         <form method="post">
@@ -2225,7 +2243,7 @@ function render_settings_view(PDO $db, array $project, array $projects): void {
                         </form>
                     </div>
 
-                    <div class="pg-card pg-card-pad">
+                    <div class="pg-card pg-card-pad"<?= $hideUnless('consent') ?>>
                         <h2><?= htmlspecialchars(t('admin.settings.consent_log.heading')) ?></h2>
                         <p class="pg-card-sub" style="margin-bottom:16px"><?= t('admin.settings.consent_log.subtitle') ?></p>
                         <form method="post">
@@ -2250,7 +2268,7 @@ function render_settings_view(PDO $db, array $project, array $projects): void {
                         </form>
                     </div>
 
-                    <div class="pg-card pg-card-pad">
+                    <div class="pg-card pg-card-pad"<?= $hideUnless('integrations') ?>>
                         <h2><?= htmlspecialchars(t('admin.settings.email.heading')) ?></h2>
                         <p class="pg-card-sub" style="margin-bottom:16px"><?= htmlspecialchars(t('admin.settings.email.subtitle')) ?></p>
                         <form method="post">
@@ -2306,7 +2324,7 @@ function render_settings_view(PDO $db, array $project, array $projects): void {
                         </form>
                     </div>
 
-                    <div class="pg-card pg-card-pad">
+                    <div class="pg-card pg-card-pad"<?= $hideUnless('integrations') ?>>
                         <h2><?= htmlspecialchars(t('admin.settings.webhooks.heading')) ?></h2>
                         <p class="pg-card-sub" style="margin-bottom:16px"><?= htmlspecialchars(t('admin.settings.webhooks.subtitle')) ?></p>
                         <form method="post">
@@ -2352,7 +2370,7 @@ function render_settings_view(PDO $db, array $project, array $projects): void {
                         </form>
                     </div>
 
-                    <div id="company" class="pg-card pg-card-pad">
+                    <div id="company" class="pg-card pg-card-pad"<?= $hideUnless('project') ?>>
                         <h2><?= htmlspecialchars(t('admin.settings.company.heading')) ?></h2>
                         <p class="pg-card-sub" style="margin-bottom:16px"><?= t('admin.settings.company.subtitle') ?></p>
                         <form method="post">
@@ -2404,7 +2422,7 @@ function render_settings_view(PDO $db, array $project, array $projects): void {
                     </div>
 
                     <!-- Sicherung & Export -->
-                    <div class="pg-card pg-card-pad">
+                    <div class="pg-card pg-card-pad"<?= $hideUnless('backup') ?>>
                         <h2><?= htmlspecialchars(t('admin.settings.backup.heading')) ?></h2>
                         <p class="pg-card-sub" style="margin-bottom:14px"><?= htmlspecialchars(t('admin.settings.backup.subtitle')) ?></p>
                         <div style="display:flex;gap:10px;flex-wrap:wrap">
@@ -2522,7 +2540,7 @@ function render_settings_view(PDO $db, array $project, array $projects): void {
                     </div>
 
                     <!-- Webhook-Warteschlange -->
-                    <div class="pg-card pg-card-pad">
+                    <div class="pg-card pg-card-pad"<?= $hideUnless('integrations') ?>>
                         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:4px">
                             <h2 style="margin:0"><?= htmlspecialchars(t('admin.settings.queue.heading')) ?><?= help_icon(t('admin.settings.queue.help')) ?></h2>
                             <form method="post" style="margin:0">
@@ -2544,7 +2562,7 @@ function render_settings_view(PDO $db, array $project, array $projects): void {
                     </div>
 
                     <!-- Webhook Protokoll & Delivery Logs -->
-                    <div class="pg-card pg-card-pad" style="margin-bottom:0">
+                    <div class="pg-card pg-card-pad"<?= $hideUnless('integrations') ?> style="margin-bottom:0">
                         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
                             <h2 style="margin:0"><?= htmlspecialchars(t('admin.settings.log.heading')) ?></h2>
                             <?php if (!empty($logs)): ?>
@@ -2662,32 +2680,6 @@ function render_settings_view(PDO $db, array $project, array $projects): void {
                 document.body.removeChild(textArea);
             }
 
-            (function() {
-                const THEME_KEY = 'paragrafy_theme';
-                const toggle = document.getElementById('themeToggle');
-                const current = localStorage.getItem(THEME_KEY) || 'auto';
-
-                function applyActive(choice) {
-                    toggle.querySelectorAll('button').forEach(function(btn) {
-                        btn.classList.toggle('active', btn.dataset.themeChoice === choice);
-                    });
-                }
-                applyActive(current);
-
-                toggle.querySelectorAll('button').forEach(function(btn) {
-                    btn.addEventListener('click', function() {
-                        const choice = btn.dataset.themeChoice;
-                        try { localStorage.setItem(THEME_KEY, choice); } catch (e) {}
-                        if (choice === 'auto') {
-                            document.documentElement.removeAttribute('data-theme');
-                        } else {
-                            document.documentElement.setAttribute('data-theme', choice);
-                        }
-                        applyActive(choice);
-                    });
-                });
-            })();
-
             async function triggerAuditReport() {
                 try {
                     const res = await fetch('/api/cron/audit');
@@ -2787,6 +2779,7 @@ function render_security_view(PDO $db, array $project, array $projects): void {
                 </div>
 
                 <div class="pg-content" style="max-width:640px">
+                    <h1 class="pg-page-title"><?= htmlspecialchars(t('admin.security.crumb')) ?></h1>
                     <?php if ($msg && isset($msgMap[$msg])): ?>
                         <div class="pg-alert <?= $msgMap[$msg][0] === 'ok' ? 'pg-alert-amber' : 'pg-alert-red' ?>" style="<?= $msgMap[$msg][0] === 'ok' ? 'background:var(--green-bg);border-color:#bfe6cf;color:#125c3a' : '' ?>">
                             <div><?= htmlspecialchars($msgMap[$msg][1]) ?></div>
@@ -2912,7 +2905,8 @@ function render_users_view(PDO $db, array $project, array $projects): void {
                     <div class="pg-crumb"><?= htmlspecialchars($project['name']) ?> <span style="margin:0 4px">/</span> <strong><?= htmlspecialchars(t('admin.users.crumb')) ?></strong></div>
                 </div>
 
-                <div class="pg-content" style="max-width:840px">
+                <div class="pg-content" style="max-width:1040px">
+                    <h1 class="pg-page-title"><?= htmlspecialchars(t('admin.users.crumb')) ?></h1>
                     <?php if ($msg && isset($msgMap[$msg])): ?>
                         <div class="pg-alert <?= $msgMap[$msg][0] === 'ok' ? 'pg-alert-amber' : 'pg-alert-red' ?>" style="<?= $msgMap[$msg][0] === 'ok' ? 'background:var(--green-bg);border-color:#bfe6cf;color:#125c3a' : '' ?>">
                             <div><?= htmlspecialchars($msgMap[$msg][1]) ?></div>
@@ -3078,13 +3072,43 @@ function render_users_view(PDO $db, array $project, array $projects): void {
     <?php
 }
 
+/**
+ * Eine Seite einer Protokoll-Tabelle. $from ist der feste SQL-Teil ab FROM (inkl. WHERE), Werte nur ueber $params.
+ * @return array{rows: array, total: int, page: int, pages: int, from: int}
+ */
+function paged_rows(PDO $db, string $from, array $params, string $orderBy, int $perPage = 25): array {
+    $count = $db->prepare("SELECT COUNT(*) $from");
+    $count->execute($params);
+    $total = (int)$count->fetchColumn();
+    $pages = max(1, (int)ceil($total / $perPage));
+    $page = is_string($_GET['page'] ?? null) ? (int)$_GET['page'] : 1;
+    $page = max(1, min($page, $pages));
+    $offset = ($page - 1) * $perPage;
+    $stmt = $db->prepare("SELECT * $from ORDER BY $orderBy LIMIT $perPage OFFSET $offset");
+    $stmt->execute($params);
+    return ['rows' => $stmt->fetchAll(), 'total' => $total, 'page' => $page, 'pages' => $pages, 'from' => $offset + 1];
+}
+
+function render_pager(array $list, string $path, array $query): string {
+    if ($list['total'] === 0) {
+        return '';
+    }
+    $link = static fn(int $page, string $label, string $rel): string => '<a class="pg-btn-secondary" rel="' . $rel . '" href="'
+        . htmlspecialchars($path . '?' . http_build_query($query + ['page' => $page])) . '">' . htmlspecialchars($label) . '</a>';
+    return '<div class="pg-pager"><span>'
+        . htmlspecialchars(t('admin.common.pager.range', ['from' => $list['from'], 'to' => $list['from'] + count($list['rows']) - 1, 'total' => $list['total']]))
+        . '</span><div>'
+        . ($list['page'] > 1 ? $link($list['page'] - 1, t('admin.common.pager.newer'), 'prev') : '')
+        . ($list['page'] < $list['pages'] ? $link($list['page'] + 1, t('admin.common.pager.older'), 'next') : '')
+        . '</div></div>';
+}
+
 function render_consent_log_view(PDO $db, array $project, array $projects): void {
     $loggingEnabled = !empty($project['consent_logging_enabled']);
     $entries = [];
     if ($loggingEnabled) {
-        $stmt = $db->prepare("SELECT * FROM consent_logs WHERE project_id = ? ORDER BY created_at DESC LIMIT 500");
-        $stmt->execute([$project['id']]);
-        $entries = $stmt->fetchAll();
+        $list = paged_rows($db, 'FROM consent_logs WHERE project_id = ?', [$project['id']], 'created_at DESC, id DESC');
+        $entries = $list['rows'];
     }
     ?>
     <!DOCTYPE html>
@@ -3108,7 +3132,7 @@ function render_consent_log_view(PDO $db, array $project, array $projects): void
                 <div class="pg-content" style="max-width:1040px">
                     <div class="pg-card pg-card-pad" style="margin-bottom:0">
                         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-                            <h2 style="margin:0"><?= htmlspecialchars(t('admin.consent_log.heading')) ?></h2>
+                            <h1 class="pg-page-title" style="margin:0;font-size:20px"><?= htmlspecialchars(t('admin.consent_log.heading')) ?></h1>
                             <?php if (!empty($entries)): ?>
                                 <a href="/admin?project_id=<?= $project['id'] ?>&action=export_consent_log_csv" class="pg-btn-secondary" style="padding:6px 12px;font-size:12px"><?= svg_icon('folder', '', 13) ?> <?= htmlspecialchars(t('admin.consent_log.export_csv')) ?></a>
                             <?php endif; ?>
@@ -3118,7 +3142,7 @@ function render_consent_log_view(PDO $db, array $project, array $projects): void
                         <?php if (!$loggingEnabled): ?>
                             <div style="color:var(--text-faint);font-size:13px;padding:1rem 0;">
                                 <?= htmlspecialchars(t('admin.consent_log.disabled_hint')) ?>
-                                <a href="/admin/settings?project_id=<?= $project['id'] ?>"><?= htmlspecialchars(t('admin.consent_log.disabled_hint_link')) ?></a>
+                                <a href="/admin/settings?project_id=<?= $project['id'] ?>&amp;tab=consent"><?= htmlspecialchars(t('admin.consent_log.disabled_hint_link')) ?></a>
                             </div>
                         <?php elseif (empty($entries)): ?>
                             <div style="color:var(--text-faint);font-size:13px;font-style:italic;padding:1rem 0;"><?= htmlspecialchars(t('admin.consent_log.empty')) ?></div>
@@ -3155,6 +3179,7 @@ function render_consent_log_view(PDO $db, array $project, array $projects): void
                                     </tbody>
                                 </table>
                             </div>
+                            <?= render_pager($list, '/admin/consent-log', ['project_id' => (int)$project['id']]) ?>
                         <?php endif; ?>
                     </div>
                 </div>
@@ -3168,13 +3193,18 @@ function render_consent_log_view(PDO $db, array $project, array $projects): void
 }
 
 function render_audit_view(PDO $db, array $project, array $projects): void {
-    if (current_user_is_primary_admin()) {
-        $stmt = $db->prepare("SELECT * FROM audit_log WHERE project_id = ? OR project_id IS NULL ORDER BY id DESC LIMIT 200");
-    } else {
-        $stmt = $db->prepare("SELECT * FROM audit_log WHERE project_id = ? ORDER BY id DESC LIMIT 200");
+    $search = is_string($_GET['q'] ?? null) ? mb_substr(trim($_GET['q']), 0, 100) : '';
+    $from = current_user_is_primary_admin()
+        ? 'FROM audit_log WHERE (project_id = ? OR project_id IS NULL)'
+        : 'FROM audit_log WHERE project_id = ?';
+    $params = [$project['id']];
+    if ($search !== '') {
+        $from .= " AND (action LIKE ? ESCAPE '!' OR user_name LIKE ? ESCAPE '!')";
+        $like = '%' . strtr($search, ['!' => '!!', '%' => '!%', '_' => '!_']) . '%';
+        array_push($params, $like, $like);
     }
-    $stmt->execute([$project['id']]);
-    $entries = $stmt->fetchAll();
+    $list = paged_rows($db, $from, $params, 'id DESC');
+    $entries = $list['rows'];
     ?>
     <!DOCTYPE html>
     <html lang="<?= htmlspecialchars(current_locale()) ?>">
@@ -3195,20 +3225,27 @@ function render_audit_view(PDO $db, array $project, array $projects): void {
                     <div class="pg-crumb"><?= htmlspecialchars($project['name']) ?> <span style="margin:0 4px">/</span> <strong><?= htmlspecialchars(t('admin.audit.crumb')) ?></strong></div>
                 </div>
 
-                <div class="pg-content" style="max-width:840px">
+                <div class="pg-content" style="max-width:1040px">
                     <div class="pg-card pg-card-pad" style="margin-bottom:0">
                         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-                            <h2 style="margin:0"><?= htmlspecialchars(t('admin.audit.heading')) ?></h2>
-                            <?php if (!empty($entries)): ?>
+                            <h1 class="pg-page-title" style="margin:0;font-size:20px"><?= htmlspecialchars(t('admin.audit.heading')) ?></h1>
+                            <?php if (!empty($entries) || $search !== ''): ?>
                                 <a href="/admin?project_id=<?= $project['id'] ?>&action=export_audit_csv" class="pg-btn-secondary" style="padding:6px 12px;font-size:12px"><?= svg_icon('folder', '', 13) ?> <?= htmlspecialchars(t('admin.audit.export_csv')) ?></a>
                             <?php endif; ?>
                         </div>
                         <p class="pg-card-sub" style="margin:5px 0 16px"><?= htmlspecialchars(t('admin.audit.subtitle')) ?></p>
 
+                        <form method="get" action="/admin/audit" class="pg-find" role="search">
+                            <input type="hidden" name="project_id" value="<?= (int)$project['id'] ?>">
+                            <input type="text" name="q" value="<?= htmlspecialchars($search) ?>" maxlength="100" placeholder="<?= htmlspecialchars(t('admin.audit.search')) ?>" aria-label="<?= htmlspecialchars(t('admin.audit.search')) ?>">
+                            <button type="submit" class="pg-btn-secondary"><?= htmlspecialchars(t('admin.audit.search_submit')) ?></button>
+                        </form>
+
                         <?php if (empty($entries)): ?>
-                            <div style="color:var(--text-faint);font-size:13px;font-style:italic;padding:1rem 0;"><?= htmlspecialchars(t('admin.audit.empty')) ?></div>
+                            <div style="color:var(--text-faint);font-size:13px;font-style:italic;padding:1rem 0;"><?= htmlspecialchars(t($search !== '' ? 'admin.audit.no_match' : 'admin.audit.empty')) ?></div>
                         <?php else: ?>
-                            <table class="pg-table" style="border:1px solid var(--border);border-radius:var(--radius);overflow:hidden">
+                            <div style="overflow-x:auto;border:1px solid var(--border);border-radius:var(--radius)">
+                            <table class="pg-table pg-audit-table">
                                 <thead>
                                     <tr>
                                         <th><?= htmlspecialchars(t('admin.audit.col_time')) ?></th>
@@ -3234,6 +3271,8 @@ function render_audit_view(PDO $db, array $project, array $projects): void {
                                     <?php endforeach; ?>
                                 </tbody>
                             </table>
+                            </div>
+                            <?= render_pager($list, '/admin/audit', array_filter(['project_id' => (int)$project['id'], 'q' => $search], static fn($v) => $v !== '')) ?>
                         <?php endif; ?>
                     </div>
                 </div>

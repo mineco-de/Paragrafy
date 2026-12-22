@@ -356,7 +356,7 @@ function previous_version(PDO $db, array $version): ?array {
 function changes_css(): string {
     return <<<'CSS'
         <style>
-            .pg-agent-badge { display: inline-block; font-family: 'JetBrains Mono', monospace; font-size: 10.5px; font-weight: 700; letter-spacing: .03em; padding: 2px 7px; border-radius: var(--radius-sm); background: var(--accent-bg); color: var(--accent); border: 1px solid currentColor; white-space: nowrap; }
+            .pg-agent-badge { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 9px; border-radius: 99px; background: var(--accent-bg); color: var(--accent); border: 1px solid currentColor; white-space: nowrap; }
             .pg-notice { background: var(--card); border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: var(--radius); margin-bottom: 18px; }
             .pg-notice.pending { border-left-color: var(--amber); }
             .pg-notice-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 16px 20px 12px; }
@@ -365,10 +365,10 @@ function changes_css(): string {
             .pg-change { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 13px 20px; border-top: 1px solid var(--border-soft); font-size: 13.5px; }
             .pg-change-main { flex: 1; min-width: 240px; }
             .pg-change-title { font-weight: 700; color: var(--text); }
-            .pg-change-lang { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--text-faint); margin-left: 4px; }
+            .pg-change-lang { font-size: 11px; color: var(--text-faint); margin-left: 4px; }
             .pg-change-meta { font-size: 12.5px; color: var(--text-muted); margin-top: 4px; line-height: 1.6; }
             .pg-change-note { font-size: 13px; margin-top: 4px; overflow-wrap: anywhere; }
-            .pg-diff-count { font-family: 'JetBrains Mono', monospace; font-size: 12px; color: var(--text-muted); white-space: nowrap; }
+            .pg-diff-count { font-size: 12px; color: var(--text-muted); white-space: nowrap; }
             .pg-diff-count .plus { color: var(--green); font-weight: 700; }
             .pg-diff-count .minus { color: var(--red); font-weight: 700; }
             .pg-diff { font-size: 14px; line-height: 1.65; }

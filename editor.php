@@ -251,7 +251,7 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
         .pane-source { background: var(--bg); }
         .pane:last-child { background: var(--card); }
         .pane-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 8px; flex-wrap: wrap; }
-        h3 { margin: 0; font-family: 'JetBrains Mono', monospace; font-size: 11.5px; font-weight: 600; color: var(--text-faint); text-transform: uppercase; letter-spacing: .05em; display: flex; align-items: center; gap: 8px; }
+        h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text-muted); display: flex; align-items: center; gap: 8px; }
         label { display: block; font-size: 12px; font-weight: 600; color: var(--text-muted); margin-bottom: 6px; margin-top: 12px; }
         input[readonly] { background: var(--border-soft); color: var(--text-muted); }
 

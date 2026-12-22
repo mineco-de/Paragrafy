@@ -8,6 +8,19 @@ Versioning follows **CalVer** (`YEAR.MONTH.BUILD`) instead of SemVer:
 `1` at the start of every month. Changes before `2026.9.1` were not captured
 retroactively — see the git history for those.
 
+## [2026.12.3] - 2026-12-22
+
+### Added
+- Search and paging for the audit log, paging for the consent log. Both now reach back to the first entry
+  instead of stopping at the latest 200 and 500.
+- Light/dark/auto switch in the sidebar, language switch in the settings, menu button on phones.
+
+### Changed
+- New look for the admin area, matching the Paragrafy Cloud portal: calmer colors, rounded cards, icons in
+  the navigation, easier to read labels. The project's accent color still sets the buttons. All fonts and
+  icons are served from the installation itself.
+- Settings are split into tabs: project, cookie banner, email & webhooks, backup & automation, appearance.
+
 ## [2026.12.2] - 2026-12-22
 
 ### Added

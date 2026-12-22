@@ -6,7 +6,7 @@ declare(strict_types=1);
 
 // CalVer: JAHR.MONAT.BUILD - BUILD zaehlt Releases innerhalb des Monats hoch (startet bei 1).
 // Siehe CHANGELOG.md fuer die Aenderungen je Version.
-define('PARAGRAFY_VERSION', '2026.12.2');
+define('PARAGRAFY_VERSION', '2026.12.3');
 define('PARAGRAFY_WEBSITE', 'https://paragrafy.cloud');
 define('PARAGRAFY_DIR', __DIR__);
 // Where persistent data (DB, config, backups, .env) lives. Defaults to the
@@ -1924,7 +1924,7 @@ function render_locale_switch(bool $floating = false): string {
     $baseQuery = $_GET;
     unset($baseQuery['msg']);
     ?>
-    <div class="pg-locale-switch">
+    <div class="pg-locale-switch pg-seg">
         <?php foreach (ui_locales() as $code => $meta): ?>
             <?php $query = $baseQuery; $query['locale'] = $code; ?>
             <a href="<?= htmlspecialchars($path . '?' . http_build_query($query)) ?>" class="<?= $code === $curLocale ? 'active' : '' ?>" title="<?= htmlspecialchars($meta['label'] ?? strtoupper($code)) ?>"><?= htmlspecialchars(strtoupper($code)) ?></a>
@@ -3370,20 +3370,20 @@ function theme_base_css_admin(string $accent = '#F0A63C', bool $enableDarkMode =
                 --accent: {$lightAccent};
                 --accent-bg: color-mix(in srgb, {$accent} 10%, white);
                 --btn-ink: {$btnInk};
-                --bg: #f7f3ea; --card: #fffdf8; --input-bg: #fbf8f1;
-                --border: rgba(28,23,18,.12); --border-strong: rgba(28,23,18,.24); --border-soft: rgba(28,23,18,.06);
-                --text: #1c1712; --text-muted: rgba(28,23,18,.65); --text-faint: rgba(28,23,18,.46); --text-faintest: rgba(28,23,18,.32);
-                --green: #1a8f63; --green-bg: rgba(26,143,99,.1); --amber: #a86a1c; --amber-bg: rgba(168,106,28,.1); --red: #b3382e; --red-bg: rgba(179,56,46,.1);
+                --bg: #f6f5f2; --card: #fff; --input-bg: #fbfaf8; --soft: #f0eee9;
+                --border: #e4e1da; --border-strong: #c9c3b8; --border-soft: #eeebe5;
+                --text: #1c1712; --text-muted: #5f574d; --text-faint: #6f675c; --text-faintest: #857c70;
+                --green: #17714f; --green-bg: rgba(26,143,99,.09); --amber: #8a4f0c; --amber-bg: rgba(240,166,60,.12); --red: #a92f25; --red-bg: rgba(179,56,46,.08);
                 color-scheme: light;
     VARS;
     $darkVars = <<<VARS
                 --accent: {$accent};
                 --accent-bg: color-mix(in srgb, {$accent} 20%, black);
                 --btn-ink: {$btnInk};
-                --bg: #0b0a08; --card: #16130f; --input-bg: #0e0c09;
+                --bg: #0f0e0c; --card: #191714; --input-bg: #12100e; --soft: #24211d;
                 --border: rgba(245,241,232,.14); --border-strong: rgba(245,241,232,.28); --border-soft: rgba(245,241,232,.08);
-                --text: #f5f1e8; --text-muted: rgba(245,241,232,.68); --text-faint: rgba(245,241,232,.5); --text-faintest: rgba(245,241,232,.35);
-                --green: #34d399; --green-bg: rgba(52,211,153,.12); --amber: #f0a63c; --amber-bg: rgba(240,166,60,.12); --red: #e04b3f; --red-bg: rgba(224,75,63,.12);
+                --text: #f5f1e8; --text-muted: rgba(245,241,232,.68); --text-faint: rgba(245,241,232,.58); --text-faintest: rgba(245,241,232,.48);
+                --green: #34d399; --green-bg: rgba(52,211,153,.12); --amber: #f0a63c; --amber-bg: rgba(240,166,60,.12); --red: #f0776c; --red-bg: rgba(224,75,63,.12);
                 color-scheme: dark;
     VARS;
     if (!$enableDarkMode) {
@@ -3405,14 +3405,16 @@ function theme_base_css_admin(string $accent = '#F0A63C', bool $enableDarkMode =
     return <<<CSS
     <style>
         :root {
-            --radius: 3px; --radius-sm: 2px;
+            --radius: 10px; --radius-sm: 7px;
             {$rootVars}
         }
         {$themeBlock}
         * { box-sizing: border-box; }
-        body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; background: var(--bg); color: var(--text); margin: 0; }
+        body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; background: var(--bg); color: var(--text); margin: 0; font-size: 15px; line-height: 1.5; }
+        [hidden] { display: none !important; }
         h2, h3, .heading-font { font-family: 'Inter', sans-serif; font-weight: 700; letter-spacing: -0.01em; }
-        h1, .pg-display { font-family: 'Fraunces', serif; font-weight: 600; letter-spacing: -0.01em; }
+        h1, .pg-display { font-family: 'Inter', sans-serif; font-weight: 700; letter-spacing: -0.015em; }
+        .pg-page-title { font-size: 24px; margin: 0 0 20px; }
         a { color: var(--accent); text-decoration: none; }
         a:hover { opacity: 0.85; }
         :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -3423,90 +3425,103 @@ function theme_base_css_admin(string $accent = '#F0A63C', bool $enableDarkMode =
         .pg-crumb { font-size: 13.5px; color: var(--text-faint); }
         .pg-crumb strong { color: var(--text); font-weight: 600; }
 
-        .pg-shell { display: flex; min-height: 100vh; }
-        .pg-sidebar { width: 236px; flex-shrink: 0; background: var(--card); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 20px 14px; box-sizing: border-box; position: sticky; top: 0; height: 100vh; }
-        .pg-logo-row { display: flex; align-items: center; gap: 9px; padding: 4px 8px 18px; }
-        .pg-logo-badge { width: 28px; height: 28px; border-radius: var(--radius); overflow: hidden; flex-shrink: 0; }
-        .pg-logo-badge img { width: 100%; height: 100%; display: block; }
-        .pg-logo-text { font-family: 'Fraunces', serif; font-weight: 600; font-size: 16.5px; letter-spacing: -0.01em; color: var(--text); }
-        .pg-proj-select { width: 100%; box-sizing: border-box; border: 1px solid var(--border); background: var(--bg); border-radius: var(--radius); padding: 8px 10px; font-size: 13px; font-weight: 600; color: var(--text); font-family: 'Inter', sans-serif; cursor: pointer; margin-bottom: 16px; }
-        .pg-nav { display: flex; flex-direction: column; gap: 2px; padding: 0 4px; }
-        .pg-nav a { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: var(--radius); cursor: pointer; font-size: 13.5px; font-weight: 600; color: var(--text-muted); background-image: linear-gradient(currentColor, currentColor); background-size: 0 1px; background-position: 32px 100%; background-repeat: no-repeat; transition: background-size .15s ease; }
-        .pg-nav a:hover { background-color: var(--bg); opacity: 1; background-size: calc(100% - 42px) 1px; }
-        .pg-nav a.active { background-color: var(--accent-bg); color: var(--accent); background-size: 0 1px; }
-        .pg-nav-count { margin-left: auto; min-width: 18px; text-align: center; font-size: 11px; font-weight: 700; padding: 1px 5px; border-radius: 999px; background: var(--amber); color: var(--card); }
-        .pg-nav-dot { width: 13px; height: 13px; border-radius: 50%; border: 2px solid currentColor; box-sizing: border-box; flex-shrink: 0; opacity: .85; }
-        .pg-nav-grid { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 2px; width: 13px; height: 13px; flex-shrink: 0; }
-        .pg-nav-grid span { background: currentColor; border-radius: 2px; opacity: .85; }
-        .pg-sidebar-spacer { flex: 1; }
-        .pg-viewer-link { display: flex; align-items: center; justify-content: space-between; padding: 9px 10px; border-radius: var(--radius); font-size: 13px; font-weight: 600; color: var(--text-muted); margin-bottom: 10px; text-decoration: none; }
-        .pg-viewer-link:hover { background: var(--bg); opacity: 1; }
-        .pg-settings-link { margin-bottom: 0; }
-        .pg-settings-link.active { background: var(--accent-bg); color: var(--accent); }
-        .pg-user-row { display: flex; align-items: center; gap: 9px; padding: 6px 8px; }
-        .pg-user-avatar { width: 26px; height: 26px; border-radius: 50%; background: var(--text); color: var(--bg); display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; }
-        .pg-user-name { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .pg-logout { color: var(--text-faint); font-size: 12px; }
+        .pg-shell .pg-topbar { height: auto; background: none; border: 0; padding: 26px 32px 0; }
+        .pg-shell .pg-content { padding-top: 14px; }
 
-        .pg-locale-switch { display: flex; gap: 4px; }
-        .pg-locale-switch a { padding: 5px 10px; border-radius: var(--radius-sm); font-size: 11.5px; font-weight: 700; letter-spacing: .03em; font-family: 'JetBrains Mono', monospace; color: var(--text-muted); text-decoration: none; border: 1px solid var(--border); }
-        .pg-locale-switch a:hover { color: var(--text); background: var(--bg); opacity: 1; }
-        .pg-locale-switch a.active { color: var(--accent); background: var(--accent-bg); border-color: var(--accent); }
-        .pg-locale-switch-floating { position: fixed; top: 16px; right: 16px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 4px; z-index: 20; }
+        .pg-shell { display: flex; min-height: 100vh; }
+        .pg-app-bar { display: none; }
+        .pg-sidebar { width: 236px; flex-shrink: 0; background: var(--card); border-right: 1px solid var(--border); display: flex; flex-direction: column; gap: 16px; padding: 18px 12px; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
+        .pg-logo-row { display: flex; align-items: center; gap: 8px; padding: 4px 10px; font-family: 'Fraunces', serif; font-weight: 600; font-size: 19px; line-height: 1; color: var(--text); }
+        .pg-logo-row:hover { opacity: 1; }
+        .pg-logo-row img { width: 24px; height: 24px; display: block; }
+        .pg-proj-select { width: 100%; min-height: 42px; font-weight: 600; cursor: pointer; }
+        .pg-nav { display: flex; flex-direction: column; gap: 2px; }
+        .pg-nav p { margin: 0; padding: 0 10px 4px; font-size: 13px; color: var(--text-faint); }
+        .pg-nav a { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 10px; border-radius: 8px; font-size: 14.5px; font-weight: 500; color: var(--text-muted); text-decoration: none; }
+        .pg-nav a:hover { background: var(--soft); color: var(--text); opacity: 1; }
+        .pg-nav a.active { background: var(--soft); color: var(--text); font-weight: 600; }
+        .pg-nav svg { width: 18px; height: 18px; flex: none; }
+        .pg-nav .pg-nav-ext { width: 13px; height: 13px; margin-left: auto; opacity: .6; }
+        .pg-nav-count { margin-left: auto; min-width: 20px; text-align: center; font-size: 12px; font-weight: 700; padding: 1px 6px; border-radius: 99px; background: var(--amber); color: var(--card); }
+        .pg-viewer-link { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 14px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--card); font-size: 14px; font-weight: 600; color: var(--text); text-decoration: none; }
+        .pg-viewer-link:hover { background: var(--soft); opacity: 1; }
+        .pg-side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 12px; border-top: 1px solid var(--border); padding: 14px 10px 0; }
+        .pg-side-version { font-size: 12.5px; line-height: 1.5; color: var(--text-faint); }
+        .pg-side-version a { color: var(--text-muted); font-weight: 600; }
+        .pg-user-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+        .pg-user-name { font-size: 13px; color: var(--text-muted); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+        .pg-seg { display: flex; background: var(--soft); border-radius: 8px; padding: 3px; }
+        .pg-seg button, .pg-seg a { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 8px; border: 0; border-radius: 6px; background: none; color: var(--text-muted); font: inherit; font-size: 13px; text-decoration: none; cursor: pointer; }
+        .pg-seg button[aria-pressed="true"], .pg-seg a.active { background: var(--card); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.16); }
+        .pg-card .pg-seg { width: 280px; max-width: 100%; }
+
+        .pg-tabs { display: flex; gap: 4px; margin: 0 0 22px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+        .pg-tabs a { display: flex; align-items: center; min-height: 44px; padding: 0 12px; border-bottom: 2px solid transparent; color: var(--text-muted); font-size: 14.5px; font-weight: 500; white-space: nowrap; text-decoration: none; }
+        .pg-tabs a:hover { color: var(--text); opacity: 1; }
+        .pg-tabs a.active { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
+
+        .pg-find { display: flex; gap: 8px; margin: 0 0 16px; }
+        .pg-find input { flex: 1; min-width: 0; max-width: 300px; }
+        .pg-pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; margin-top: 14px; font-size: 13.5px; color: var(--text-muted); }
+        .pg-pager div { display: flex; gap: 8px; }
+
+        .pg-locale-switch a { min-width: 44px; }
+        .pg-locale-switch-floating { position: fixed; top: 16px; right: 16px; z-index: 20; }
 
         .pg-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
         .pg-content { padding: 32px 32px 80px; }
-        .pg-footer-note { padding: 14px 32px; border-top: 1px solid var(--border); font-size: 11px; color: var(--text-faintest); line-height: 1.5; }
+        .pg-footer-note { margin-top: auto; padding: 14px 32px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-faintest); line-height: 1.5; }
 
         .pg-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 18px; }
         .pg-card-pad { padding: 22px; }
         .pg-card h2 { font-size: 16px; font-weight: 700; margin: 0 0 5px; }
-        .pg-card .pg-card-sub { font-size: 12.5px; color: var(--text-muted); margin: 0; }
+        .pg-card .pg-card-sub { font-size: 13.5px; color: var(--text-muted); margin: 0; }
 
         .pg-kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 24px; }
         @media (max-width: 980px) { .pg-kpi-grid { grid-template-columns: 1fr 1fr; } }
         .pg-kpi { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; }
-        .pg-kpi-label { font-family: 'JetBrains Mono', monospace; font-size: 10.5px; font-weight: 600; letter-spacing: .05em; color: var(--text-faint); text-transform: uppercase; margin-bottom: 10px; }
-        .pg-kpi-val { font-family: 'JetBrains Mono', monospace; font-size: 24px; font-weight: 700; }
+        .pg-kpi-label { font-size: 13px; font-weight: 500; color: var(--text-faint); margin-bottom: 10px; }
+        .pg-kpi-val { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
         .pg-kpi-sub { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
 
         table.pg-table { width: 100%; border-collapse: collapse; }
-        .pg-table th { text-align: left; padding: 9px 22px; font-family: 'JetBrains Mono', monospace; font-size: 10.5px; font-weight: 600; letter-spacing: .05em; color: var(--text-faint); text-transform: uppercase; background: var(--bg); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
-        .pg-table td { padding: 13px 22px; border-bottom: 1px solid var(--border-soft); font-size: 13.5px; vertical-align: middle; }
+        .pg-table th { text-align: left; padding: 9px 18px; font-size: 13px; font-weight: 500; color: var(--text-faint); background: var(--bg); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+        .pg-table td { padding: 12px 18px; border-bottom: 1px solid var(--border-soft); font-size: 14px; vertical-align: middle; }
         .pg-table tr:hover td { background: var(--bg); }
 
-        .pg-pill { display: inline-flex; align-items: center; gap: 5px; font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; padding: 3px 8px; border-radius: var(--radius-sm); border: 1px solid currentColor; background: transparent; }
+        .pg-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600; padding: 2px 10px; border-radius: 99px; border: 1px solid currentColor; white-space: nowrap; }
         .pg-pill-dot { display: none; }
-        .pg-pill-green { color: var(--green); }
-        .pg-pill-amber { color: var(--amber); }
-        .pg-pill-red { color: var(--red); }
-        .pg-pill-muted { color: var(--text-faint); border-color: var(--border-strong); font-weight: 500; text-transform: none; letter-spacing: normal; font-family: 'Inter', sans-serif; }
-        .pg-req-label { font-size: 12px; font-weight: 700; color: var(--accent); }
-        .pg-opt-label { font-size: 12px; font-weight: 500; color: var(--text-faint); }
+        .pg-pill-green { color: var(--green); background: var(--green-bg); }
+        .pg-pill-amber { color: var(--amber); background: var(--amber-bg); }
+        .pg-pill-red { color: var(--red); background: var(--red-bg); }
+        .pg-pill-muted { color: var(--text-faint); border-color: var(--border-strong); font-weight: 500; }
+        .pg-req-label { font-size: 13px; font-weight: 600; color: var(--text); }
+        .pg-opt-label { font-size: 13px; font-weight: 500; color: var(--text-faint); }
 
-        .pg-icon-btn { border: 1px solid var(--border); background: var(--card); border-radius: var(--radius); width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; color: var(--text-muted); }
+        .pg-icon-btn { border: 1px solid var(--border); background: var(--card); border-radius: 8px; width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; color: var(--text-muted); }
         .pg-icon-btn:hover { border-color: var(--border-strong); color: var(--text); }
         .pg-icon-btn.danger:hover { border-color: var(--red); color: var(--red); }
         .pg-copy-btn { border: none; background: transparent; padding: 2px; cursor: pointer; color: var(--text-faint); display: inline-flex; align-items: center; }
         .pg-copy-btn:hover { color: var(--text-muted); }
 
         input[type=text], input[type=password], input[type=email], input[type=number], input[type=datetime-local], textarea, select {
-            font-family: 'Inter', sans-serif; background: var(--input-bg); border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 9px 12px; font-size: 13px; color: var(--text);
+            font-family: 'Inter', sans-serif; background: var(--input-bg); border: 1px solid var(--border-strong); border-radius: 8px; padding: 9px 12px; min-height: 40px; font-size: 14px; color: var(--text);
         }
         input:focus, textarea:focus, select:focus { outline: none; border-color: var(--accent); }
-        label.pg-label { display: block; font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; color: var(--text-faint); margin-bottom: 6px; margin-top: 14px; }
-        .pg-hint { font-size: 11.5px; color: var(--text-faint); margin-top: 6px; }
+        label.pg-label { display: block; font-size: 13px; font-weight: 600; color: var(--text-muted); margin-bottom: 6px; margin-top: 14px; }
+        .pg-hint { font-size: 13px; color: var(--text-faint); margin-top: 6px; }
         .pg-help { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border-radius: 50%; background: var(--border-soft); color: var(--text-faint); font-size: 10px; font-weight: 700; font-style: normal; cursor: help; margin-left: 5px; flex-shrink: 0; vertical-align: middle; }
         .pg-help:hover { background: var(--border); color: var(--text-muted); }
 
-        .pg-btn { border: none; border-radius: var(--radius); padding: 10px 18px; background: var(--accent); color: var(--btn-ink); font-size: 13.5px; font-weight: 700; cursor: pointer; font-family: 'Inter', sans-serif; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; transition: transform .1s ease; }
+        .pg-btn { border: none; border-radius: 8px; padding: 10px 18px; background: var(--accent); color: var(--btn-ink); font-size: 13.5px; font-weight: 700; cursor: pointer; font-family: 'Inter', sans-serif; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; transition: transform .1s ease; }
         .pg-btn:hover { background: color-mix(in srgb, var(--accent) 85%, white); }
         .pg-btn:active { transform: scale(.98); }
-        .pg-btn-secondary { border: 1px solid var(--border-strong); background: transparent; border-radius: var(--radius); padding: 9px 15px; font-size: 13px; font-weight: 600; cursor: pointer; color: var(--text); display: inline-flex; align-items: center; gap: 6px; }
+        .pg-btn-secondary { border: 1px solid var(--border-strong); background: transparent; border-radius: 8px; padding: 9px 15px; font-size: 13px; font-weight: 600; cursor: pointer; color: var(--text); display: inline-flex; align-items: center; gap: 6px; }
         .pg-btn-secondary:hover { border-color: var(--accent); color: var(--accent); }
-        .pg-btn-dark { border: 1px solid var(--border-strong); background: transparent; color: var(--text); border-radius: var(--radius-sm); padding: 6px 10px; font-size: 11.5px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+        .pg-btn-dark { border: 1px solid var(--border-strong); background: transparent; color: var(--text); border-radius: 8px; padding: 6px 10px; font-size: 11.5px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
         .pg-btn-dark:hover { border-color: var(--accent); color: var(--accent); }
-        .pg-btn-danger { border: 1px solid var(--red); background: transparent; color: var(--red); border-radius: var(--radius); padding: 9px 15px; font-size: 13px; font-weight: 700; cursor: pointer; }
+        .pg-btn-danger { border: 1px solid var(--red); background: transparent; color: var(--red); border-radius: 8px; padding: 9px 15px; font-size: 13px; font-weight: 700; cursor: pointer; }
         .pg-btn-danger:hover { background: var(--red-bg); }
 
         .pg-alert { border-radius: var(--radius); padding: 13px 16px; margin-bottom: 24px; display: flex; align-items: flex-start; gap: 10px; font-size: 13px; border: 1px solid; }
@@ -3517,12 +3532,14 @@ function theme_base_css_admin(string $accent = '#F0A63C', bool $enableDarkMode =
 
         @media (max-width: 820px) {
             .pg-shell { flex-direction: column; }
-            .pg-sidebar { position: static; width: 100%; height: auto; border-right: none; border-bottom: 1px solid var(--border); padding: 14px 16px; }
-            .pg-nav { flex-direction: row; overflow-x: auto; }
-            .pg-nav a { white-space: nowrap; }
-            .pg-nav-count { margin-left: 4px; }
-            .pg-sidebar-spacer, .pg-version-box { display: none; }
-            .pg-viewer-link { margin-bottom: 0; }
+            .pg-app-bar { display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; background: var(--card); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 30; }
+            .pg-sidebar { display: none; position: static; width: 100%; height: auto; border-right: 0; border-bottom: 1px solid var(--border); padding: 12px; }
+            .pg-sidebar.open { display: flex; }
+            .pg-sidebar > .pg-logo-row { display: none; }
+            .pg-shell .pg-topbar { padding: 18px 16px 0; }
+            .pg-audit-table td { white-space: normal !important; overflow-wrap: anywhere; padding: 10px; }
+            .pg-audit-table th { padding: 9px 10px; }
+            .pg-find input { max-width: none; font-size: 16px; }
             .pg-topbar { padding: 0 16px; }
             .pg-content { padding: 20px 16px 60px; }
             .pg-content .grid, .pg-content .grid-add { grid-template-columns: 1fr; }
@@ -3577,9 +3594,34 @@ function render_demo_countdown_banner(): string {
     return (string) ob_get_clean();
 }
 
+/** Strich-Icons der Navigation, inline ausgegeben (keine externe Quelle). Gleiche Zeichnung wie im Kundenportal der Cloud. */
+function nav_icon(string $name, string $class = ''): string {
+    $paths = [
+        'dashboard' => '<rect x="3" y="3" width="6" height="7" rx="1.5"/><rect x="11" y="3" width="6" height="4" rx="1.5"/><rect x="3" y="13" width="6" height="4" rx="1.5"/><rect x="11" y="10" width="6" height="7" rx="1.5"/>',
+        'users' => '<circle cx="7.5" cy="7" r="2.75"/><path d="M2.5 16.5c0-2.8 2.2-4.5 5-4.5s5 1.7 5 4.5"/><path d="M13 4.5a2.75 2.75 0 0 1 0 5.1M14.5 12.3c1.9.6 3 2.1 3 4.2"/>',
+        'shield' => '<path d="M10 2.5l6 2.2v4.8c0 3.9-2.6 6.7-6 8-3.4-1.3-6-4.1-6-8V4.7z"/>',
+        'activity' => '<path d="M2.5 10H6l2.2-5.5 3.6 11L14 10h3.5"/>',
+        'consent' => '<rect x="4" y="3" width="12" height="14" rx="2"/><path d="M7 10.2l2 2 4-4.2"/>',
+        'settings' => '<path d="M3 6h7M14 6h3M3 14h3M10 14h7"/><circle cx="12" cy="6" r="2"/><circle cx="8" cy="14" r="2"/>',
+        'globe' => '<circle cx="10" cy="10" r="7.25"/><path d="M2.75 10h14.5M10 2.75c2 2 3 4.5 3 7.25s-1 5.25-3 7.25c-2-2-3-4.5-3-7.25s1-5.25 3-7.25z"/>',
+        'back' => '<path d="M8 5l-5 5 5 5M3 10h14"/>',
+        'external' => '<path d="M12 3h5v5M17 3l-8 8M14 11.5V15a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h3.5"/>',
+    ];
+    return '<svg class="' . htmlspecialchars($class) . '" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' . ($paths[$name] ?? '') . '</svg>';
+}
+
+/** Hell/Dunkel/Auto, bedient vom Script in render_sidebar(). */
+function render_theme_switch(): string {
+    $html = '<div class="pg-seg" role="group" aria-label="' . htmlspecialchars(t('admin.settings.appearance.heading')) . '">';
+    foreach (['light', 'dark', 'auto'] as $choice) {
+        $html .= '<button type="button" data-theme-choice="' . $choice . '" aria-pressed="false">' . htmlspecialchars(t('admin.settings.appearance.' . $choice)) . '</button>';
+    }
+    return $html . '</div>';
+}
+
 function render_sidebar(string $active, array $project, array $projects): string {
     $items = [
-        'dashboard' => ['/admin', t('admin.common.nav.dashboard'), 'grid'],
+        'dashboard' => ['/admin', t('admin.common.nav.dashboard'), 'dashboard'],
     ];
     if (current_user_is_primary_admin()) {
         $items['users'] = ['/admin/users', t('admin.common.nav.users'), 'users'];
@@ -3587,93 +3629,82 @@ function render_sidebar(string $active, array $project, array $projects): string
     if (!current_user_is_primary_admin() || admin_totp_available()) {
         $items['security'] = ['/admin/security?project_id=' . $project['id'], t('admin.common.nav.security'), 'shield'];
     }
-    $items['audit'] = ['/admin/audit?project_id=' . $project['id'], t('admin.common.nav.audit'), 'clock'];
-    $items['consent_log'] = ['/admin/consent-log?project_id=' . $project['id'], t('admin.common.nav.consent_log'), 'shield'];
+    $items['audit'] = ['/admin/audit?project_id=' . $project['id'], t('admin.common.nav.audit'), 'activity'];
+    $items['consent_log'] = ['/admin/consent-log?project_id=' . $project['id'], t('admin.common.nav.consent_log'), 'consent'];
     $stmtPending = get_db()->prepare("SELECT COUNT(*) FROM pending_changes pc JOIN documents d ON d.id = pc.document_id WHERE d.project_id = ?");
     $stmtPending->execute([$project['id']]);
     $pendingCount = (int)$stmtPending->fetchColumn();
     $currentUserName = $_SESSION['paragrafy_user_name'] ?? 'Admin';
-    $initials = '';
-    foreach (preg_split('/\s+/', trim($currentUserName)) as $part) {
-        if ($part !== '') { $initials .= mb_strtoupper(mb_substr($part, 0, 1)); }
-        if (mb_strlen($initials) >= 2) break;
-    }
-    if ($initials === '') { $initials = 'A'; }
     $isManagedCloud = !empty(get_config()['managed_cloud']);
     ob_start();
     ?>
-    <aside class="pg-sidebar">
-        <div class="pg-logo-row">
-            <div class="pg-logo-badge"><img src="/paragrafy.svg" alt="Paragrafy"></div>
-            <span class="pg-logo-text">Paragrafy</span>
-        </div>
+    <div class="pg-app-bar">
+        <a class="pg-logo-row" href="/admin"><img src="/paragrafy.svg" alt="">Paragrafy</a>
+        <button type="button" class="pg-btn-secondary" id="pgNavToggle" aria-expanded="false" aria-controls="pgSidebar"><?= htmlspecialchars(t('admin.common.nav.menu')) ?></button>
+    </div>
+    <aside class="pg-sidebar" id="pgSidebar">
+        <a class="pg-logo-row" href="/admin"><img src="/paragrafy.svg" alt="">Paragrafy</a>
 
         <?= render_demo_countdown_banner() ?>
 
-        <select class="pg-proj-select" onchange="location.href='/admin?project_id=' + this.value">
+        <select class="pg-proj-select" aria-label="<?= htmlspecialchars(t('admin.common.nav.project')) ?>" onchange="location.href='/admin?project_id=' + this.value">
             <?php foreach ($projects as $p): ?>
                 <option value="<?= $p['id'] ?>" <?= (int)$p['id'] === (int)$project['id'] ? 'selected' : '' ?>><?= htmlspecialchars($p['name']) ?></option>
             <?php endforeach; ?>
         </select>
 
-        <nav class="pg-nav">
+        <nav class="pg-nav" aria-label="<?= htmlspecialchars(t('admin.common.nav.main')) ?>">
             <?php foreach ($items as $key => [$href, $label, $icon]): ?>
-                <a href="<?= htmlspecialchars($href) ?>" class="<?= $key === $active ? 'active' : '' ?>">
-                    <?php if ($icon === 'grid'): ?>
-                        <span class="pg-nav-grid"><span></span><span></span><span></span><span></span></span>
-                    <?php elseif ($icon === 'users'): ?>
-                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;opacity:.85"><circle cx="6" cy="5.2" r="2.2"/><path d="M1.6 13c.5-2.6 2.4-4 4.4-4s3.9 1.4 4.4 4"/><circle cx="11.3" cy="5.8" r="1.7"/><path d="M10.5 9.3c1.7.2 3 1.4 3.4 3.7"/></svg>
-                    <?php elseif ($icon === 'clock'): ?>
-                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;opacity:.85"><circle cx="8" cy="8" r="6.3"/><path d="M8 4.6V8l2.6 1.6"/></svg>
-                    <?php elseif ($icon === 'gear'): ?>
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;opacity:.85"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-                    <?php elseif ($icon === 'shield'): ?>
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;opacity:.85"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-                    <?php else: ?>
-                        <span class="pg-nav-dot"></span>
-                    <?php endif; ?>
-                    <?= $label ?>
+                <a href="<?= htmlspecialchars($href) ?>"<?= $key === $active ? ' class="active" aria-current="page"' : '' ?>>
+                    <?= nav_icon($icon) ?><span><?= $label ?></span>
                     <?php if ($key === 'dashboard' && $pendingCount > 0): ?><span class="pg-nav-count" title="<?= htmlspecialchars(t('changes.pending_heading', ['count' => $pendingCount], $pendingCount)) ?>"><?= $pendingCount ?></span><?php endif; ?>
                 </a>
             <?php endforeach; ?>
         </nav>
 
-        <div class="pg-sidebar-spacer"></div>
+        <nav class="pg-nav" aria-label="<?= htmlspecialchars(t('admin.common.nav.project')) ?>">
+            <p><?= htmlspecialchars(t('admin.common.nav.project')) ?></p>
+            <a href="/admin/settings?project_id=<?= (int)$project['id'] ?>"<?= $active === 'settings' ? ' class="active" aria-current="page"' : '' ?>><?= nav_icon('settings') ?><span><?= htmlspecialchars(t('admin.common.nav.settings')) ?></span></a>
+            <a href="https://<?= htmlspecialchars($project['domain']) ?>" target="_blank" rel="noopener"><?= nav_icon('globe') ?><span><?= htmlspecialchars(t('admin.common.sidebar.view_public_site')) ?></span><?= nav_icon('external', 'pg-nav-ext') ?></a>
+            <?php if ($isManagedCloud): ?>
+                <a href="https://app.paragrafy.cloud/dashboard"><?= nav_icon('back') ?><span><?= t('admin.common.sidebar.back_to_portal') ?></span></a>
+            <?php endif; ?>
+        </nav>
 
-        <div class="pg-version-box" style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:13px;margin-bottom:10px">
-            <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">
-                <span style="width:6px;height:6px;border-radius:50%;background:var(--text-faint);display:inline-block"></span>
-                <span style="font-size:11px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em"><?= $isManagedCloud ? t('admin.common.sidebar.managed_cloud', ['version' => PARAGRAFY_VERSION]) : t('admin.common.sidebar.self_hosted', ['version' => PARAGRAFY_VERSION]) ?></span>
+        <div class="pg-side-foot">
+            <div class="pg-side-version"><?= $isManagedCloud ? t('admin.common.sidebar.managed_cloud', ['version' => PARAGRAFY_VERSION]) : t('admin.common.sidebar.self_hosted', ['version' => PARAGRAFY_VERSION]) ?><br><a href="/CHANGELOG.md" target="_blank"><?= t('admin.common.sidebar.whats_new') ?></a></div>
+            <?= render_theme_switch() ?>
+            <div class="pg-user-row">
+                <div class="pg-user-name" title="<?= htmlspecialchars($currentUserName) ?>"><?= htmlspecialchars($currentUserName) ?></div>
+                <a href="/admin?logout=1" class="pg-btn-secondary"><?= htmlspecialchars(t('admin.common.sidebar.logout_title')) ?></a>
             </div>
-            <p style="font-size:12px;color:var(--text-faint);margin:0;line-height:1.5"><?= $isManagedCloud ? t('admin.common.sidebar.hosted_by_cloud') : t('admin.common.sidebar.open_source') ?></p>
-            <a href="/CHANGELOG.md" target="_blank" style="display:inline-block;margin-top:6px;font-size:11px;font-weight:600;color:var(--text-faint);text-decoration:none"><?= t('admin.common.sidebar.whats_new') ?></a>
-        </div>
-
-        <?php if ($isManagedCloud): ?>
-            <a href="https://app.paragrafy.cloud/dashboard" class="pg-viewer-link"><?= t('admin.common.sidebar.back_to_portal') ?></a>
-        <?php endif; ?>
-
-        <a href="https://<?= htmlspecialchars($project['domain']) ?>" target="_blank" class="pg-viewer-link"><?= htmlspecialchars(t('admin.common.sidebar.view_public_site')) ?><span>↗</span></a>
-
-        <a href="/admin/settings?project_id=<?= $project['id'] ?>" class="pg-viewer-link pg-settings-link <?= $active === 'settings' ? 'active' : '' ?>">
-            <span style="display:flex;align-items:center;gap:10px">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-                <?= htmlspecialchars(t('admin.common.nav.settings')) ?>
-            </span>
-        </a>
-
-        <div style="padding:0 2px 10px">
-            <?= render_locale_switch() ?>
-        </div>
-
-        <div class="pg-user-row">
-            <div class="pg-user-avatar"><?= htmlspecialchars($initials) ?></div>
-            <div style="flex:1;min-width:0">
-                <div class="pg-user-name"><?= htmlspecialchars($currentUserName) ?></div>
-            </div>
-            <a href="/admin?logout=1" class="pg-logout" title="<?= htmlspecialchars(t('admin.common.sidebar.logout_title')) ?>">⏻</a>
         </div>
     </aside>
+    <script>
+        (function () {
+            var side = document.getElementById('pgSidebar'), toggle = document.getElementById('pgNavToggle');
+            toggle.addEventListener('click', function () {
+                toggle.setAttribute('aria-expanded', String(side.classList.toggle('open')));
+            });
+            function stored() { try { return localStorage.getItem('paragrafy_theme') || 'auto'; } catch (e) { return 'auto'; } }
+            function mark(choice) {
+                document.querySelectorAll('[data-theme-choice]').forEach(function (b) {
+                    b.setAttribute('aria-pressed', String(b.dataset.themeChoice === choice));
+                });
+            }
+            document.addEventListener('click', function (e) {
+                var button = e.target.closest('[data-theme-choice]');
+                if (!button) { return; }
+                var choice = button.dataset.themeChoice;
+                try { localStorage.setItem('paragrafy_theme', choice); } catch (err) {}
+                if (choice === 'auto') { document.documentElement.removeAttribute('data-theme'); }
+                else { document.documentElement.setAttribute('data-theme', choice); }
+                mark(choice);
+            });
+            mark(stored());
+            document.addEventListener('DOMContentLoaded', function () { mark(stored()); });
+        })();
+    </script>
     <?php
     return ob_get_clean();
 }
