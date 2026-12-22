@@ -13,6 +13,7 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/changes.php';
 
 if (!is_installed()) {
     header('Location: /install.php');
@@ -423,6 +424,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit;
     }
 
+    // Hinweise auf Agenten-Aenderungen bestaetigen
+    if ($action === 'mark_changes_seen') {
+        mark_agent_changes_seen($db, $projectId, (int)($_POST['up_to'] ?? 0));
+        header("Location: /admin?project_id=$projectId&msg=changes_seen");
+        exit;
+    }
+
+    // Text als geprueft markieren, ohne ihn (und sein oeffentliches "Stand"-Datum) zu aendern
+    if ($action === 'mark_reviewed') {
+        $stmt = $db->prepare("
+            SELECT t.id, t.title, t.lang, t.document_id FROM translations t JOIN documents d ON d.id = t.document_id
+            WHERE t.id = ? AND d.project_id = ?
+        ");
+        $stmt->execute([(int)($_POST['translation_id'] ?? 0), $projectId]);
+        if ($row = $stmt->fetch()) {
+            $db->prepare("UPDATE translations SET reviewed_at = CURRENT_TIMESTAMP WHERE id = ?")->execute([$row['id']]);
+            log_audit($projectId, $project['name'], t('admin.matrix.audit.reviewed', ['title' => $row['title'], 'lang' => strtoupper($row['lang'])]), null, ['document_id' => (int)$row['document_id'], 'lang' => $row['lang']]);
+        }
+        header("Location: /admin?project_id=$projectId&msg=reviewed");
+        exit;
+    }
+
     // Neues Projekt anlegen
     if ($action === 'create_project') {
         if (!empty(get_config()['managed_cloud'])) {
@@ -430,8 +453,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
         $newName = trim($_POST['new_project_name'] ?? '');
-        $newDomain = trim($_POST['new_project_domain'] ?? '');
-        $newLang = trim($_POST['new_primary_lang'] ?? 'de');
+        $newDomain = normalize_domain_input($_POST['new_project_domain'] ?? '');
+        $newLang = normalize_lang_code($_POST['new_primary_lang'] ?? '') ?: 'de';
         $newColor = trim($_POST['new_brand_color'] ?? '#F0A63C');
         if (!str_starts_with($newColor, '#')) $newColor = '#' . $newColor;
 
@@ -441,25 +464,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
 
-        if (!empty($newName) && !empty($newDomain)) {
-            $stmt = $db->prepare("INSERT INTO projects (name, domain, brand_color, primary_lang, active_languages) VALUES (?, ?, ?, ?, 'de,en')");
-            $stmt->execute([$newName, $newDomain, $newColor, $newLang]);
-            $newProjectId = (int)$db->lastInsertId();
-
-            $docTypes = $db->query("SELECT id FROM doc_types")->fetchAll();
-            foreach ($docTypes as $dt) {
-                $insDoc = $db->prepare("INSERT INTO documents (project_id, doc_type_id) VALUES (?, ?)");
-                $insDoc->execute([$newProjectId, $dt['id']]);
-            }
-
-            log_audit($newProjectId, $newName, t('admin.common.audit.project_created'));
-            header("Location: /admin?project_id=$newProjectId&msg=project_created");
+        if ($newName === '' || $newDomain === '') {
+            header('Location: /admin?msg=project_invalid');
             exit;
         }
+        $stmtDup = $db->prepare("SELECT 1 FROM projects WHERE domain = ?");
+        $stmtDup->execute([$newDomain]);
+        if ($stmtDup->fetchColumn()) {
+            header('Location: /admin?msg=domain_exists');
+            exit;
+        }
+
+        $stmt = $db->prepare("INSERT INTO projects (name, domain, brand_color, primary_lang, active_languages) VALUES (?, ?, ?, ?, ?)");
+        $stmt->execute([$newName, $newDomain, $newColor, $newLang, implode(',', array_unique([$newLang, 'de', 'en']))]);
+        $newProjectId = (int)$db->lastInsertId();
+
+        $docTypes = $db->query("SELECT id FROM doc_types")->fetchAll();
+        foreach ($docTypes as $dt) {
+            $insDoc = $db->prepare("INSERT INTO documents (project_id, doc_type_id) VALUES (?, ?)");
+            $insDoc->execute([$newProjectId, $dt['id']]);
+        }
+
+        log_audit($newProjectId, $newName, t('admin.common.audit.project_created'));
+        header("Location: /admin?project_id=$newProjectId&msg=project_created");
+        exit;
     }
 
     // Projekt löschen
     if ($action === 'delete_project') {
+        // In der Cloud gehoert zum Projekt eine Instanz (Domain, Abrechnung) -- Loeschen nur ueber das Kundenportal.
+        if (!empty(get_config()['managed_cloud'])) {
+            header('Location: /admin?msg=managed_cloud_blocked');
+            exit;
+        }
         $delId = (int)$_POST['delete_project_id'];
         if (count($projects) > 1 && in_array($delId, $accessibleProjectIds, true)) {
             $delName = '';
@@ -516,7 +553,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $auditName = $project['name'];
 
         if ($action === 'save_general') {
-            $activeLangs = implode(',', array_filter(array_map('trim', explode(',', $_POST['active_languages'] ?? 'de,en'))));
+            // Sprachcodes landen in URLs und HTML: nur gueltige Codes, und die Hauptsprache ist immer aktiv.
+            $primaryLangToSave = normalize_lang_code($_POST['primary_lang'] ?? '') ?: ($project['primary_lang'] ?: 'de');
+            $langCodes = array_filter(array_map('normalize_lang_code', explode(',', $_POST['active_languages'] ?? '')));
+            $activeLangs = implode(',', array_unique(array_merge(in_array($primaryLangToSave, $langCodes, true) ? [] : [$primaryLangToSave], $langCodes)));
+            $websiteInput = trim($_POST['website_url'] ?? '');
+            $websiteUrl = $websiteInput === '-' ? '-' : normalize_website_url($websiteInput);
             $brandColor = trim($_POST['brand_color'] ?? '#F0A63C');
             if (!str_starts_with($brandColor, '#')) {
                 $brandColor = '#' . $brandColor;
@@ -524,16 +566,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $logoUrl = trim($_POST['logo_url'] ?? '');
             $auditMonths = max(1, (int)($_POST['audit_interval_months'] ?? 12));
             $isLockedInstance = !empty(get_config()['managed_cloud']) || !empty(get_config()['is_demo']);
-            $domainToSave = $isLockedInstance ? $project['domain'] : $_POST['domain'];
+            $domainToSave = $isLockedInstance ? $project['domain'] : normalize_domain_input($_POST['domain'] ?? '');
+            $stmtDup = $db->prepare("SELECT 1 FROM projects WHERE domain = ? AND id != ?");
+            $stmtDup->execute([$domainToSave, $projectId]);
+            $generalError = match (true) {
+                $domainToSave === '' => 'domain_invalid',
+                (bool)$stmtDup->fetchColumn() => 'domain_exists',
+                $websiteInput !== '' && $websiteUrl === '' => 'website_invalid',
+                default => null,
+            };
+            if ($generalError !== null) {
+                header("Location: /admin/settings?project_id=$projectId&msg=$generalError");
+                exit;
+            }
 
             $stmt = $db->prepare("
                 UPDATE projects SET
-                    name=?, domain=?, brand_color=?, primary_lang=?, active_languages=?, logo_url=?, audit_interval_months=?,
+                    name=?, domain=?, brand_color=?, primary_lang=?, active_languages=?, logo_url=?, website_url=?, audit_interval_months=?,
                     $touchSql
                 WHERE id=?
             ");
             $stmt->execute([
-                $_POST['name'], $domainToSave, $brandColor, $_POST['primary_lang'], $activeLangs, $logoUrl, $auditMonths,
+                $_POST['name'], $domainToSave, $brandColor, $primaryLangToSave, $activeLangs, $logoUrl, $websiteUrl, $auditMonths,
                 $projectId
             ]);
             $auditName = $_POST['name'];
@@ -609,34 +663,45 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($action === 'create_doc_type') {
         $title = trim($_POST['doc_title'] ?? '');
-        $slug = trim($_POST['doc_slug'] ?? '');
+        $slug = slugify(trim($_POST['doc_slug'] ?? '') ?: $title);
         $isReq = !empty($_POST['is_required']) ? 1 : 0;
 
-        if ($slug === '' && $title !== '') {
-            $slug = strtolower(preg_replace('/[^a-zA-Z0-9]+/', '-', $title));
+        // Zweibuchstabige Adressen sind Sprachen (/de), "admin" und "api" gehoeren der Anwendung.
+        if ($title === '' || strlen($slug) < 3 || in_array($slug, ['admin', 'api'], true)) {
+            header("Location: /admin?project_id=$projectId&msg=type_invalid");
+            exit;
+        }
+        $stmtDup = $db->prepare("SELECT 1 FROM doc_types WHERE slug = ?");
+        $stmtDup->execute([$slug]);
+        if ($stmtDup->fetchColumn()) {
+            header("Location: /admin?project_id=$projectId&msg=type_exists");
+            exit;
         }
 
-        if ($title !== '' && $slug !== '') {
-            $stmt = $db->prepare("INSERT INTO doc_types (title, slug, is_required) VALUES (?, ?, ?)");
-            $stmt->execute([$title, $slug, $isReq]);
-            $newTypeId = (int)$db->lastInsertId();
+        $stmt = $db->prepare("INSERT INTO doc_types (title, slug, is_required) VALUES (?, ?, ?)");
+        $stmt->execute([$title, $slug, $isReq]);
+        $newTypeId = (int)$db->lastInsertId();
 
-            foreach ($projects as $p) {
-                $docStmt = $db->prepare("INSERT INTO documents (project_id, doc_type_id) VALUES (?, ?)");
-                $docStmt->execute([$p['id'], $newTypeId]);
-            }
-
-            log_audit(null, '', t('admin.matrix.audit.doctype_created', ['title' => $title]));
+        foreach ($projects as $p) {
+            $docStmt = $db->prepare("INSERT INTO documents (project_id, doc_type_id) VALUES (?, ?)");
+            $docStmt->execute([$p['id'], $newTypeId]);
         }
+
+        log_audit(null, '', t('admin.matrix.audit.doctype_created', ['title' => $title]));
         header("Location: /admin?project_id=$projectId&msg=type_created");
         exit;
     }
 
     if ($action === 'delete_doc_type') {
         $typeId = (int)$_POST['doc_type_id'];
-        $typeTitleStmt = $db->prepare("SELECT title FROM doc_types WHERE id = ?");
-        $typeTitleStmt->execute([$typeId]);
-        $typeTitle = (string)($typeTitleStmt->fetchColumn() ?: '');
+        $typeStmt = $db->prepare("SELECT title, slug FROM doc_types WHERE id = ?");
+        $typeStmt->execute([$typeId]);
+        $typeRow = $typeStmt->fetch();
+        if (!$typeRow || in_array($typeRow['slug'], PROTECTED_DOC_TYPES, true)) {
+            header("Location: /admin?project_id=$projectId&msg=type_protected");
+            exit;
+        }
+        $typeTitle = (string)$typeRow['title'];
         $stmt = $db->prepare("DELETE FROM doc_types WHERE id = ?");
         $stmt->execute([$typeId]);
         log_audit(null, '', t('admin.matrix.audit.doctype_deleted', ['title' => $typeTitle]));
@@ -1301,6 +1366,11 @@ if (str_starts_with($subRoute, '/admin/edit')) {
     exit;
 }
 
+if (str_starts_with($subRoute, '/admin/change')) {
+    handle_change_view($db, $projects);
+    exit;
+}
+
 if (str_starts_with($subRoute, '/admin/settings')) {
     render_settings_view($db, $project, $projects);
     exit;
@@ -1464,7 +1534,7 @@ function render_matrix_view(PDO $db, array $project, array $projects): void {
     $publishedRequired = 0;
 
     $stmt = $db->prepare("
-        SELECT t.content, dt.title, t.lang, t.updated_at, t.source_hash, dt.is_required, t.document_id
+        SELECT t.id, t.content, dt.title, t.lang, MAX(t.updated_at, COALESCE(t.reviewed_at, '')) AS updated_at, t.source_hash, dt.is_required, t.document_id
         FROM translations t 
         JOIN documents d ON t.document_id = d.id 
         JOIN doc_types dt ON d.doc_type_id = dt.id 
@@ -1485,7 +1555,7 @@ function render_matrix_view(PDO $db, array $project, array $projects): void {
             $diffMonths = (($now->format('Y') - $updated->format('Y')) * 12) + ($now->format('m') - $updated->format('m'));
             if ($diffMonths >= $auditIntervalMonths) {
                 $days = $now->diff($updated)->days;
-                $auditWarnings[] = t('admin.matrix.audit_warning_line', ['title' => $row['title'], 'lang' => strtoupper($row['lang']), 'days' => $days]);
+                $auditWarnings[] = $row + ['line' => t('admin.matrix.audit_warning_line', ['title' => $row['title'], 'lang' => strtoupper($row['lang']), 'days' => $days])];
             }
         }
     }
@@ -1500,6 +1570,29 @@ function render_matrix_view(PDO $db, array $project, array $projects): void {
             }
         }
     }
+    // Uebersetzungen, deren Vorlage in der Hauptsprache sich seitdem geaendert hat
+    $sourceHashes = [];
+    foreach ($allPublished as $row) {
+        if ($row['lang'] === $primaryLang) {
+            $sourceHashes[$row['document_id']] = md5($row['content']);
+        }
+    }
+    $outdatedCount = count(array_filter($allPublished, fn($row) => $row['lang'] !== $primaryLang
+        && in_array($row['lang'], $activeLangs, true)
+        && !empty($row['source_hash'])
+        && isset($sourceHashes[$row['document_id']])
+        && $row['source_hash'] !== $sourceHashes[$row['document_id']]));
+
+    $pendingChanges = project_pending_changes($db, (int)$project['id']);
+    $pendingByText = [];
+    foreach ($pendingChanges as $pc) {
+        $pendingByText[$pc['document_id'] . '|' . $pc['lang']] = (int)$pc['id'];
+    }
+
+    $flashOk = ['saved', 'project_created', 'project_deleted', 'type_created', 'type_deleted', 'changes_seen', 'reviewed'];
+    $flashError = ['project_invalid', 'domain_exists', 'type_invalid', 'type_exists', 'type_protected', 'change_gone'];
+    $flash = (string)($_GET['msg'] ?? '');
+
     $complianceScore = $totalRequired > 0 ? (int)round(($publishedRequired / $totalRequired) * 100) : 100;
     $isManagedCloud = !empty(get_config()['managed_cloud']);
     ?>
@@ -1511,8 +1604,13 @@ function render_matrix_view(PDO $db, array $project, array $projects): void {
         <link rel="icon" type="image/svg+xml" href="/paragrafy.svg">
         <?= theme_head_tags_admin() ?>
         <?= theme_base_css_admin($project['brand_color'] ?: '#F0A63C') ?>
+        <?= changes_css() ?>
         <style>
             .grid-add { display: grid; grid-template-columns: 2fr 1.5fr auto auto; gap: 0.75rem; align-items: center; margin-top: 10px; }
+            .doc-link { font-weight: 600; font-size: 13.5px; color: var(--text); text-decoration: none; }
+            .doc-link:hover { color: var(--accent); text-decoration: underline; }
+            .cell-pills { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
+            .link-btn { background: none; border: none; padding: 0; margin-left: 8px; font: inherit; font-weight: 700; color: inherit; text-decoration: underline; cursor: pointer; }
             .api-pill { background: var(--border-soft); padding: 2px 6px; border-radius: var(--radius-sm); font-family: 'JetBrains Mono', monospace; font-size: 12px; }
         </style>
     </head>
@@ -1557,6 +1655,14 @@ function render_matrix_view(PDO $db, array $project, array $projects): void {
                         </div>
                     <?php endif; ?>
 
+                    <?php if (in_array($flash, $flashOk, true)): ?>
+                        <div class="pg-alert pg-alert-green"><div><?= htmlspecialchars(t('admin.matrix.flash.' . $flash)) ?></div></div>
+                    <?php elseif (in_array($flash, $flashError, true)): ?>
+                        <div class="pg-alert pg-alert-red"><div><?= htmlspecialchars(t('admin.matrix.flash.' . $flash)) ?></div></div>
+                    <?php endif; ?>
+
+                    <?= render_change_notices($db, $project, $pendingChanges) ?>
+
                     <!-- Health KPI Cards -->
                     <div class="pg-kpi-grid">
                         <div class="pg-kpi">
@@ -1571,14 +1677,12 @@ function render_matrix_view(PDO $db, array $project, array $projects): void {
                         </div>
                         <div class="pg-kpi">
                             <div class="pg-kpi-label"><?= htmlspecialchars(t('admin.matrix.kpi.sync_label')) ?><?= help_icon(t('admin.matrix.kpi.sync_help')) ?></div>
-                            <div class="pg-kpi-val" style="color:var(--green);display:flex;align-items:center;gap:6px;font-size:20px;">
-                                <span style="width:8px;height:8px;border-radius:50%;background:#2fa06a;display:inline-block"></span><?= htmlspecialchars(t('admin.matrix.kpi.sync_active')) ?>
-                            </div>
-                            <div class="pg-kpi-sub"><?= htmlspecialchars(t('admin.matrix.kpi.sync_sub')) ?></div>
+                            <div class="pg-kpi-val" style="font-size:20px;color:<?= $outdatedCount === 0 ? 'var(--green)' : 'var(--amber)' ?>"><?= htmlspecialchars($outdatedCount === 0 ? t('admin.matrix.kpi.sync_current') : t('admin.matrix.kpi.sync_outdated', ['count' => $outdatedCount])) ?></div>
+                            <div class="pg-kpi-sub"><?= htmlspecialchars(t($outdatedCount === 0 ? 'admin.matrix.kpi.sync_sub' : 'admin.matrix.kpi.sync_sub_outdated')) ?></div>
                         </div>
                         <div class="pg-kpi">
                             <div class="pg-kpi-label"><?= htmlspecialchars(t('admin.matrix.kpi.audit_status_label')) ?></div>
-                            <div class="pg-kpi-val" style="font-size:20px;color: <?= empty($auditWarnings) ? 'var(--green)' : '#b4650f' ?>;">
+                            <div class="pg-kpi-val" style="font-size:20px;color: <?= empty($auditWarnings) ? 'var(--green)' : 'var(--amber)' ?>;">
                                 <?= empty($auditWarnings) ? htmlspecialchars(t('admin.matrix.kpi.audit_status_current')) : htmlspecialchars(t('admin.matrix.kpi.audit_status_due', ['count' => count($auditWarnings)])) ?>
                             </div>
                             <div class="pg-kpi-sub"><?= htmlspecialchars(t('admin.matrix.kpi.audit_status_sub', ['months' => $auditIntervalMonths])) ?></div>
@@ -1589,8 +1693,16 @@ function render_matrix_view(PDO $db, array $project, array $projects): void {
                         <div class="pg-alert pg-alert-red">
                             <div><?= t('admin.matrix.audit_due_alert', ['months' => $auditIntervalMonths]) ?>
                                 <ul>
-                                    <?php foreach (array_slice($auditWarnings, 0, 3) as $aw): ?>
-                                        <li><?= htmlspecialchars($aw) ?></li>
+                                    <?php foreach ($auditWarnings as $aw): ?>
+                                        <li>
+                                            <a href="/admin/edit?doc_id=<?= (int)$aw['document_id'] ?>&lang=<?= rawurlencode($aw['lang']) ?>" style="color:inherit;text-decoration:underline"><?= htmlspecialchars($aw['line']) ?></a>
+                                            <form method="post" action="/admin?project_id=<?= (int)$project['id'] ?>" style="display:inline">
+                                                <?= csrf_field() ?>
+                                                <input type="hidden" name="action" value="mark_reviewed">
+                                                <input type="hidden" name="translation_id" value="<?= (int)$aw['id'] ?>">
+                                                <button type="submit" class="link-btn" title="<?= htmlspecialchars(t('admin.matrix.review_done_title')) ?>"><?= htmlspecialchars(t('admin.matrix.review_done')) ?></button>
+                                            </form>
+                                        </li>
                                     <?php endforeach; ?>
                                 </ul>
                             </div>
@@ -1601,10 +1713,11 @@ function render_matrix_view(PDO $db, array $project, array $projects): void {
                         <div class="pg-alert pg-alert-amber">
                             <div><?= t('admin.matrix.unfilled_alert') ?>
                                 <ul>
-                                    <?php foreach (array_slice($unfilledWarnings, 0, 3) as $w): ?>
+                                    <?php foreach ($unfilledWarnings as $w): ?>
                                         <li><?= htmlspecialchars($w) ?></li>
                                     <?php endforeach; ?>
                                 </ul>
+                                <a href="/admin/settings?project_id=<?= (int)$project['id'] ?>#company" style="color:inherit;font-weight:700;text-decoration:underline"><?= htmlspecialchars(t('admin.matrix.unfilled_link')) ?></a>
                             </div>
                         </div>
                     <?php endif; ?>
@@ -1649,7 +1762,7 @@ function render_matrix_view(PDO $db, array $project, array $projects): void {
                                     ?>
                                     <tr>
                                         <td>
-                                            <div style="font-weight:600;font-size:13.5px"><?= htmlspecialchars($type['title']) ?></div>
+                                            <a class="doc-link" href="/admin/edit?doc_id=<?= $docId ?>&lang=<?= rawurlencode($primaryLang) ?>" title="<?= htmlspecialchars(t('admin.matrix.table.edit_title', ['title' => $type['title']])) ?>"><?= htmlspecialchars($type['title']) ?></a>
                                             <div style="display:flex;align-items:center;gap:6px;margin-top:2px;white-space:nowrap">
                                                 <a href="/<?= htmlspecialchars($type['slug']) ?>" target="_blank" style="font-size:11.5px;color:var(--text-faint);font-family:'JetBrains Mono',monospace;" title="<?= htmlspecialchars(t('admin.matrix.table.primary_link_title')) ?>">/<?= htmlspecialchars($type['slug']) ?></a>
                                                 <button type="button" class="pg-copy-btn" title="<?= htmlspecialchars(t('admin.matrix.table.copy_link_title')) ?>" onclick="copyToClipboard('<?= htmlspecialchars($primaryUrl) ?>', '<?= htmlspecialchars(t('admin.matrix.table.copy_link_success'), ENT_QUOTES) ?>')"><?= svg_icon('link', '', 13) ?></button>
@@ -1678,17 +1791,25 @@ function render_matrix_view(PDO $db, array $project, array $projects): void {
                                             }
                                             ?>
                                             <td>
+                                                <div class="cell-pills">
                                                 <?php if ($trans && $trans['status'] === 'published'): ?>
                                                     <?php if ($isOutdated): ?>
-                                                        <a href="/admin/edit?doc_id=<?= $docId ?>&lang=<?= $lang ?>" class="pg-pill pg-pill-amber" title="<?= htmlspecialchars(t('admin.matrix.table.outdated_title')) ?>"><span class="pg-pill-dot"></span><?= htmlspecialchars(t('admin.matrix.table.outdated_label')) ?></a>
+                                                        <a href="/admin/edit?doc_id=<?= $docId ?>&lang=<?= rawurlencode($lang) ?>" class="pg-pill pg-pill-amber" title="<?= htmlspecialchars(t('admin.matrix.table.outdated_title')) ?>"><span class="pg-pill-dot"></span><?= htmlspecialchars(t('admin.matrix.table.outdated_label')) ?></a>
                                                     <?php else: ?>
-                                                        <a href="/admin/edit?doc_id=<?= $docId ?>&lang=<?= $lang ?>" class="pg-pill pg-pill-green" title="<?= htmlspecialchars(t('admin.matrix.table.edit_title', ['title' => $trans['title']])) ?>"><span class="pg-pill-dot"></span><?= htmlspecialchars(t('admin.matrix.table.live_label')) ?></a>
+                                                        <a href="/admin/edit?doc_id=<?= $docId ?>&lang=<?= rawurlencode($lang) ?>" class="pg-pill pg-pill-green" title="<?= htmlspecialchars(t('admin.matrix.table.edit_title', ['title' => $trans['title']])) ?>"><span class="pg-pill-dot"></span><?= htmlspecialchars(t('admin.matrix.table.live_label')) ?></a>
                                                     <?php endif; ?>
                                                 <?php elseif ($trans && $trans['status'] === 'draft'): ?>
-                                                    <a href="/admin/edit?doc_id=<?= $docId ?>&lang=<?= $lang ?>" class="pg-pill pg-pill-amber"><span class="pg-pill-dot"></span><?= htmlspecialchars(t('admin.matrix.table.draft_label')) ?></a>
+                                                    <a href="/admin/edit?doc_id=<?= $docId ?>&lang=<?= rawurlencode($lang) ?>" class="pg-pill pg-pill-amber"><span class="pg-pill-dot"></span><?= htmlspecialchars(t('admin.matrix.table.draft_label')) ?></a>
                                                 <?php else: ?>
-                                                    <a href="/admin/edit?doc_id=<?= $docId ?>&lang=<?= $lang ?>" class="pg-pill pg-pill-red"><?= htmlspecialchars(t('admin.matrix.table.create_label')) ?></a>
+                                                    <a href="/admin/edit?doc_id=<?= $docId ?>&lang=<?= rawurlencode($lang) ?>" class="pg-pill pg-pill-red"><?= htmlspecialchars(t('admin.matrix.table.create_label')) ?></a>
                                                 <?php endif; ?>
+                                                <?php if ($trans && !empty($trans['scheduled_at'])): ?>
+                                                    <a href="/admin/edit?doc_id=<?= $docId ?>&lang=<?= rawurlencode($lang) ?>" class="pg-pill pg-pill-muted" title="<?= htmlspecialchars(t('admin.matrix.table.scheduled_title', ['date' => date('d.m.Y H:i', strtotime($trans['scheduled_at']))])) ?>"><?= svg_icon('calendar', '', 11) ?> <?= date('d.m.y', strtotime($trans['scheduled_at'])) ?></a>
+                                                <?php endif; ?>
+                                                <?php if (isset($pendingByText[$docId . '|' . $lang])): ?>
+                                                    <a href="/admin/change?pending=<?= $pendingByText[$docId . '|' . $lang] ?>" class="pg-pill pg-pill-amber" title="<?= htmlspecialchars(t('admin.matrix.table.pending_title')) ?>"><?= htmlspecialchars(t('admin.matrix.table.pending_label')) ?></a>
+                                                <?php endif; ?>
+                                                </div>
                                             </td>
                                         <?php endforeach; ?>
                                         <td style="text-align:right">
@@ -1696,8 +1817,8 @@ function render_matrix_view(PDO $db, array $project, array $projects): void {
                                                 <a href="/admin/edit?doc_id=<?= $docId ?>&lang=<?= htmlspecialchars($primaryLang) ?>" class="pg-icon-btn" title="<?= htmlspecialchars(t('admin.matrix.table.edit_icon_title')) ?>">
                                                     <?= svg_icon('edit', '', 14) ?>
                                                 </a>
-                                                <?php if (!in_array($type['slug'], ['impressum', 'privacy'])): ?>
-                                                    <form method="post" onsubmit="return confirm('<?= htmlspecialchars(t('admin.matrix.table.confirm_delete_doctype'), ENT_QUOTES) ?>');" style="margin:0;">
+                                                <?php if (current_user_is_primary_admin() && !in_array($type['slug'], PROTECTED_DOC_TYPES, true)): ?>
+                                                    <form method="post" onsubmit="return confirm(<?= htmlspecialchars((string)json_encode(t('admin.matrix.table.confirm_delete_doctype', ['title' => $type['title']])), ENT_QUOTES) ?>);" style="margin:0;">
                                                         <?= csrf_field() ?>
                                                         <input type="hidden" name="action" value="delete_doc_type">
                                                         <input type="hidden" name="doc_type_id" value="<?= $type['id'] ?>">
@@ -1714,6 +1835,8 @@ function render_matrix_view(PDO $db, array $project, array $projects): void {
                         </table>
                     </div>
 
+                    <?= render_recent_changes_card($db, $project) ?>
+
                     <!-- Neuer Rechtstext hinzufügen -->
                     <div class="pg-card pg-card-pad" style="margin-bottom:0">
                         <h2><?= htmlspecialchars(t('admin.matrix.add.heading')) ?></h2>
@@ -1723,7 +1846,7 @@ function render_matrix_view(PDO $db, array $project, array $projects): void {
                             <input type="hidden" name="action" value="create_doc_type">
                             <div class="grid-add">
                                 <input type="text" name="doc_title" placeholder="<?= htmlspecialchars(t('admin.matrix.add.title_placeholder')) ?>" required>
-                                <input type="text" name="doc_slug" placeholder="<?= htmlspecialchars(t('admin.matrix.add.slug_placeholder')) ?>" required>
+                                <input type="text" name="doc_slug" placeholder="<?= htmlspecialchars(t('admin.matrix.add.slug_placeholder')) ?>">
                                 <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-muted);white-space:nowrap;cursor:pointer;">
                                     <input type="checkbox" name="is_required" value="1"> <?= htmlspecialchars(t('admin.matrix.add.required_label')) ?>
                                 </label>
@@ -1933,6 +2056,12 @@ function render_settings_view(PDO $db, array $project, array $projects): void {
                 </div>
 
                 <div class="pg-content" style="max-width:840px">
+                    <?php $settingsMsg = (string)($_GET['msg'] ?? ''); ?>
+                    <?php if ($settingsMsg === 'saved'): ?>
+                        <div class="pg-alert pg-alert-green"><div><?= htmlspecialchars(t('admin.settings.flash.saved')) ?></div></div>
+                    <?php elseif (in_array($settingsMsg, ['domain_invalid', 'domain_exists', 'website_invalid'], true)): ?>
+                        <div class="pg-alert pg-alert-red"><div><?= htmlspecialchars(t('admin.settings.flash.' . $settingsMsg)) ?></div></div>
+                    <?php endif; ?>
                     <div class="pg-card pg-card-pad">
                         <h2><?= htmlspecialchars(t('admin.settings.appearance.heading')) ?></h2>
                         <p class="pg-card-sub" style="margin-bottom:16px"><?= htmlspecialchars(t('admin.settings.appearance.subtitle')) ?></p>
@@ -2055,6 +2184,10 @@ function render_settings_view(PDO $db, array $project, array $projects): void {
                                     <input type="text" name="logo_url" value="<?= htmlspecialchars($project['logo_url'] ?? '') ?>" placeholder="/paragrafy.svg" style="width:100%">
                                 </div>
                             </div>
+
+                            <label class="pg-label"><?= htmlspecialchars(t('admin.settings.project.website_url_label')) ?> <span style="color:var(--text-faint);font-weight:400"><?= htmlspecialchars(t('admin.settings.project.optional_hint')) ?></span></label>
+                            <input type="text" name="website_url" value="<?= htmlspecialchars($project['website_url'] ?? '') ?>" placeholder="<?= htmlspecialchars(project_website_url(['website_url' => ''] + $project) ?: 'https://beispiel.de') ?>" style="width:100%">
+                            <div class="pg-hint"><?= htmlspecialchars(t('admin.settings.project.website_url_hint')) ?></div>
 
                             <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--border-soft)">
                                 <label class="pg-label" style="margin-top:0"><?= htmlspecialchars(t('admin.settings.project.audit_interval_label')) ?></label>
@@ -2219,7 +2352,7 @@ function render_settings_view(PDO $db, array $project, array $projects): void {
                         </form>
                     </div>
 
-                    <div class="pg-card pg-card-pad">
+                    <div id="company" class="pg-card pg-card-pad">
                         <h2><?= htmlspecialchars(t('admin.settings.company.heading')) ?></h2>
                         <p class="pg-card-sub" style="margin-bottom:16px"><?= t('admin.settings.company.subtitle') ?></p>
                         <form method="post">
@@ -2256,13 +2389,13 @@ function render_settings_view(PDO $db, array $project, array $projects): void {
                             <div style="display:flex;justify-content:space-between;align-items:center;margin-top:18px">
                                 <button type="submit" class="pg-btn"><?= svg_icon('disk', '', 16) ?> <?= htmlspecialchars(t('admin.settings.company.save_button')) ?></button>
 
-                                <?php if (count($projects) > 1): ?>
-                                    <button type="button" class="pg-btn-danger" onclick="document.getElementById('deleteProjectForm').submit()"><?= htmlspecialchars(t('admin.settings.company.delete_project_button')) ?></button>
+                                <?php if (count($projects) > 1 && !$isManagedCloud): ?>
+                                    <button type="button" class="pg-btn-danger" onclick="document.getElementById('deleteProjectForm').requestSubmit()"><?= htmlspecialchars(t('admin.settings.company.delete_project_button')) ?></button>
                                 <?php endif; ?>
                             </div>
                         </form>
-                        <?php if (count($projects) > 1): ?>
-                            <form id="deleteProjectForm" method="post" onsubmit="return confirm('<?= htmlspecialchars(t('admin.settings.company.confirm_delete_project', ['project' => $project['name']]), ENT_QUOTES) ?>');" style="display:none">
+                        <?php if (count($projects) > 1 && !$isManagedCloud): ?>
+                            <form id="deleteProjectForm" method="post" onsubmit="return confirm(<?= htmlspecialchars((string)json_encode(t('admin.settings.company.confirm_delete_project', ['project' => $project['name']])), ENT_QUOTES) ?>);" style="display:none">
                                 <?= csrf_field() ?>
                                 <input type="hidden" name="action" value="delete_project">
                                 <input type="hidden" name="delete_project_id" value="<?= $project['id'] ?>">
@@ -2441,7 +2574,7 @@ function render_settings_view(PDO $db, array $project, array $projects): void {
                                     <?php foreach ($logs as $l): ?>
                                         <?php $isSuccess = ($l['status_code'] >= 200 && $l['status_code'] < 300); ?>
                                         <tr>
-                                            <td style="color:var(--text-muted)"><?= date('d.m. H:i:s', strtotime($l['created_at'])) ?></td>
+                                            <td style="color:var(--text-muted)"><?= local_datetime($l['created_at'], 'd.m. H:i:s') ?></td>
                                             <td style="font-weight:500"><?= htmlspecialchars($l['event_name']) ?></td>
                                             <td>
                                                 <span class="status-badge <?= $isSuccess ? 'status-200' : 'status-err' ?>">
@@ -3005,7 +3138,7 @@ function render_consent_log_view(PDO $db, array $project, array $projects): void
                                     <tbody>
                                         <?php foreach ($entries as $e): ?>
                                             <tr>
-                                                <td style="color:var(--text-muted);white-space:nowrap"><?= date('d.m.Y H:i', strtotime($e['created_at'])) ?></td>
+                                                <td style="color:var(--text-muted);white-space:nowrap"><?= local_datetime($e['created_at'], 'd.m.Y H:i') ?></td>
                                                 <td>
                                                     <?php if ($e['action'] === 'accepted'): ?>
                                                         <span class="pg-pill pg-pill-green"><span class="pg-pill-dot"></span><?= htmlspecialchars(t('admin.consent_log.action_accepted')) ?></span>
@@ -3036,9 +3169,9 @@ function render_consent_log_view(PDO $db, array $project, array $projects): void
 
 function render_audit_view(PDO $db, array $project, array $projects): void {
     if (current_user_is_primary_admin()) {
-        $stmt = $db->prepare("SELECT * FROM audit_log WHERE project_id = ? OR project_id IS NULL ORDER BY created_at DESC LIMIT 200");
+        $stmt = $db->prepare("SELECT * FROM audit_log WHERE project_id = ? OR project_id IS NULL ORDER BY id DESC LIMIT 200");
     } else {
-        $stmt = $db->prepare("SELECT * FROM audit_log WHERE project_id = ? ORDER BY created_at DESC LIMIT 200");
+        $stmt = $db->prepare("SELECT * FROM audit_log WHERE project_id = ? ORDER BY id DESC LIMIT 200");
     }
     $stmt->execute([$project['id']]);
     $entries = $stmt->fetchAll();
@@ -3051,6 +3184,7 @@ function render_audit_view(PDO $db, array $project, array $projects): void {
         <link rel="icon" type="image/svg+xml" href="/paragrafy.svg">
         <?= theme_head_tags_admin() ?>
         <?= theme_base_css_admin($project['brand_color'] ?: '#F0A63C') ?>
+        <?= changes_css() ?>
     </head>
     <body>
         <div class="pg-shell">
@@ -3080,14 +3214,22 @@ function render_audit_view(PDO $db, array $project, array $projects): void {
                                         <th><?= htmlspecialchars(t('admin.audit.col_time')) ?></th>
                                         <th><?= htmlspecialchars(t('admin.audit.col_user')) ?></th>
                                         <th><?= htmlspecialchars(t('admin.audit.col_action')) ?></th>
+                                        <th></th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     <?php foreach ($entries as $e): ?>
                                         <tr>
-                                            <td style="color:var(--text-muted);white-space:nowrap"><?= date('d.m.Y H:i', strtotime($e['created_at'])) ?></td>
-                                            <td style="font-weight:600"><?= htmlspecialchars($e['user_name']) ?></td>
+                                            <td style="color:var(--text-muted);white-space:nowrap"><?= local_datetime($e['created_at'], 'd.m.Y H:i') ?></td>
+                                            <td><?= actor_html((string)$e['user_name']) ?></td>
                                             <td><?= htmlspecialchars($e['action']) ?><?php if (!empty($e['project_name'])): ?> <span style="color:var(--text-faint)">&middot; <?= htmlspecialchars($e['project_name']) ?></span><?php endif; ?></td>
+                                            <td style="text-align:right;white-space:nowrap">
+                                                <?php if (!empty($e['version_id'])): ?>
+                                                    <a href="/admin/change?version=<?= (int)$e['version_id'] ?>"><?= htmlspecialchars(t('changes.view_button')) ?></a>
+                                                <?php elseif (!empty($e['document_id'])): ?>
+                                                    <a href="/admin/edit?doc_id=<?= (int)$e['document_id'] ?>&lang=<?= rawurlencode((string)$e['lang']) ?>"><?= htmlspecialchars(t('changes.edit_button')) ?></a>
+                                                <?php endif; ?>
+                                            </td>
                                         </tr>
                                     <?php endforeach; ?>
                                 </tbody>

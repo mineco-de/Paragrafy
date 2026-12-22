@@ -6,7 +6,8 @@ declare(strict_types=1);
 
 // CalVer: JAHR.MONAT.BUILD - BUILD zaehlt Releases innerhalb des Monats hoch (startet bei 1).
 // Siehe CHANGELOG.md fuer die Aenderungen je Version.
-define('PARAGRAFY_VERSION', '2026.12.1');
+define('PARAGRAFY_VERSION', '2026.12.2');
+define('PARAGRAFY_WEBSITE', 'https://paragrafy.cloud');
 define('PARAGRAFY_DIR', __DIR__);
 // Where persistent data (DB, config, backups, .env) lives. Defaults to the
 // code directory (bare-metal installs); set PARAGRAFY_DATA_DIR to point this
@@ -231,6 +232,7 @@ function ensure_schema_migrations(PDO $pdo): void {
             $newCols = [
                 'deepl_api_key' => "TEXT DEFAULT ''",
                 'logo_url' => "TEXT DEFAULT ''",
+                'website_url' => "TEXT DEFAULT ''",
                 'cookie_banner_enabled' => "INTEGER DEFAULT 0",
                 'cookie_banner_text' => "TEXT DEFAULT ''",
                 'webhook_url' => "TEXT DEFAULT ''",
@@ -306,7 +308,8 @@ function ensure_schema_migrations(PDO $pdo): void {
                 'scheduled_title' => "TEXT DEFAULT ''",
                 'scheduled_slug' => "TEXT DEFAULT ''",
                 'scheduled_content' => "TEXT DEFAULT ''",
-                'scheduled_note' => "TEXT DEFAULT ''"
+                'scheduled_note' => "TEXT DEFAULT ''",
+                'reviewed_at' => "DATETIME DEFAULT NULL"
             ];
             foreach ($transNewCols as $tc => $ttype) {
                 if (!in_array($tc, $transColNames)) {
@@ -384,6 +387,24 @@ function ensure_schema_migrations(PDO $pdo): void {
                 user_name TEXT DEFAULT 'Admin',
                 action TEXT NOT NULL,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+        ");
+        // Bezug zum geaenderten Text, damit Protokoll und Dashboard direkt dorthin verlinken koennen.
+        $auditCols = array_column($pdo->query("PRAGMA table_info(audit_log)")->fetchAll(), 'name');
+        foreach (['document_id' => 'INTEGER DEFAULT NULL', 'lang' => "TEXT DEFAULT ''", 'version_id' => 'INTEGER DEFAULT NULL'] as $col => $type) {
+            if (!in_array($col, $auditCols, true)) {
+                $pdo->exec("ALTER TABLE audit_log ADD COLUMN $col $type");
+            }
+        }
+
+        // Bis zu welcher Textfassung ein Login die Agenten-Aenderungen eines Projekts gesehen hat.
+        $pdo->exec("
+            CREATE TABLE IF NOT EXISTS change_views (
+                viewer TEXT NOT NULL,
+                project_id INTEGER NOT NULL,
+                last_version_id INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (viewer, project_id),
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
             );
         ");
 
@@ -465,6 +486,7 @@ function init_database_schema(PDO $pdo): void {
             active_languages TEXT DEFAULT 'de,en',
             brand_color TEXT DEFAULT '#F0A63C',
             logo_url TEXT DEFAULT '',
+            website_url TEXT DEFAULT '',
             deepl_api_key TEXT DEFAULT '',
             webhook_url TEXT DEFAULT '',
             webhook_secret TEXT DEFAULT '',
@@ -677,7 +699,7 @@ function check_and_publish_scheduled(PDO $pdo, ?array $project = null): array {
             $upd->execute([$row['id']]);
             $publishedCount++;
 
-            record_translation_version(
+            $versionId = record_translation_version(
                 $pdo,
                 (int)$row['document_id'],
                 $row['lang'],
@@ -688,6 +710,7 @@ function check_and_publish_scheduled(PDO $pdo, ?array $project = null): array {
                 'published',
                 t('db.scheduled_publish_note')
             );
+            log_audit((int)$row['project_id'], $row['project_name'], t('editor.audit.saved', ['title' => $finalTitle, 'lang' => strtoupper($row['lang']), 'status' => t('editor.audit.status_published')]), t('db.scheduled_publish_note'), ['document_id' => (int)$row['document_id'], 'lang' => $row['lang'], 'version_id' => $versionId]);
 
             enqueue_webhook($row, [
                 'event_type' => 'legal_text.updated',
@@ -703,6 +726,7 @@ function check_and_publish_scheduled(PDO $pdo, ?array $project = null): array {
             ]);
         }
     } catch (Throwable $e) {
+        error_log('Paragrafy scheduled publish failed: ' . $e->getMessage());
     }
     return ['published_count' => $publishedCount];
 }
@@ -1961,27 +1985,6 @@ function current_locale(): string {
 }
 
 /**
- * Negotiates the document content language for an unprefixed public URL
- * (e.g. /impressum) from the browser's Accept-Language header, restricted to
- * the project's active_languages. Returns null (no redirect) if the header
- * is missing, matches no active language, or only matches $primaryLang
- * (which is already served at the unprefixed URL).
- */
-function negotiate_document_lang(array $activeLangs, string $primaryLang): ?string {
-    $accept = (string)($_SERVER['HTTP_ACCEPT_LANGUAGE'] ?? '');
-    if ($accept === '') {
-        return null;
-    }
-    foreach (explode(',', $accept) as $part) {
-        $code = strtolower(substr(trim(explode(';', $part)[0]), 0, 2));
-        if ($code !== $primaryLang && in_array($code, $activeLangs, true)) {
-            return $code;
-        }
-    }
-    return null;
-}
-
-/**
  * Liest den projektspezifischen Cookie-Banner-Text als Locale => Text Map.
  * Neues Format ist ein JSON-Objekt (z.B. {"de": "...", "en": "..."}); ein
  * alter Plain-String wird der Projekt-Primärsprache zugeordnet, damit
@@ -2106,22 +2109,85 @@ function csv_safe(?string $v): string {
     return preg_match('/^[=+\-@]/', $v) ? "'" . $v : $v;
 }
 
-function log_audit(?int $projectId, string $projectName, string $action, ?string $userName = null): void {
+/** @param array{document_id?:int, lang?:string, version_id?:?int} $ref Bezug zum Text, falls vorhanden */
+function log_audit(?int $projectId, string $projectName, string $action, ?string $userName = null, array $ref = []): void {
     try {
         $db = get_db();
         $userName = $userName ?? ($_SESSION['paragrafy_user_name'] ?? 'Admin');
-        $stmt = $db->prepare("INSERT INTO audit_log (project_id, project_name, user_name, action) VALUES (?, ?, ?, ?)");
-        $stmt->execute([$projectId, $projectName, $userName, $action]);
+        $stmt = $db->prepare("INSERT INTO audit_log (project_id, project_name, user_name, action, document_id, lang, version_id) VALUES (?, ?, ?, ?, ?, ?, ?)");
+        $stmt->execute([$projectId, $projectName, $userName, $action, $ref['document_id'] ?? null, $ref['lang'] ?? '', $ref['version_id'] ?? null]);
     } catch (Throwable $e) {
+        error_log('Paragrafy audit log failed: ' . $e->getMessage());
     }
 }
 
-function record_translation_version(PDO $db, int $documentId, string $lang, string $title, string $slug, string $content, string $changeNote, string $status, ?string $userName = null): void {
+/** Speichert eine Textfassung im Verlauf und liefert deren ID (null, wenn das Speichern scheitert). */
+function record_translation_version(PDO $db, int $documentId, string $lang, string $title, string $slug, string $content, string $changeNote, string $status, ?string $userName = null): ?int {
     try {
         $stmt = $db->prepare("INSERT INTO translation_versions (document_id, lang, title, slug, content, change_note, status, user_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
         $stmt->execute([$documentId, $lang, $title, $slug, $content, $changeNote, $status, $userName ?? ($_SESSION['paragrafy_user_name'] ?? 'Admin')]);
+        return (int)$db->lastInsertId();
     } catch (Throwable $e) {
+        error_log('Paragrafy version history failed: ' . $e->getMessage());
+        return null;
     }
+}
+
+/** SQLite speichert CURRENT_TIMESTAMP in UTC -- fuer die Anzeige in die Zeitzone des Servers umrechnen. */
+function local_datetime(?string $utc, string $format = 'd.m.Y H:i'): string {
+    $ts = $utc ? strtotime($utc . ' UTC') : false;
+    return $ts ? date($format, $ts) : '';
+}
+
+/**
+ * Adresse der eigentlichen Website eines Projekts fuer "Zur Website"-Links. Ohne Eintrag wird sie
+ * aus der Domain abgeleitet (legal.beispiel.de -> beispiel.de), aber nur bei eindeutigen
+ * Rechtstext-Subdomains. "-" in den Einstellungen blendet den Link aus.
+ */
+function project_website_url(array $project): string {
+    $url = trim((string)($project['website_url'] ?? ''));
+    if ($url === '-') {
+        return '';
+    }
+    if ($url !== '') {
+        return normalize_website_url($url);
+    }
+    if (preg_match('/^(?:legal|recht|rechtliches|rechtstexte|law|terms|policies|datenschutz|impressum)\.((?:[a-z0-9-]+\.)+[a-z]{2,})$/i', (string)$project['domain'], $m)) {
+        return 'https://' . strtolower($m[1]);
+    }
+    return '';
+}
+
+/** Ergaenzt https:// und laesst nur http(s)-Adressen durch ('' bei ungueltiger Eingabe). */
+function normalize_website_url(string $url): string {
+    $url = trim($url);
+    if ($url !== '' && !preg_match('#^[a-z][a-z0-9+.-]*:#i', $url)) {
+        $url = 'https://' . $url;
+    }
+    return preg_match('#^https?://#i', $url) && filter_var($url, FILTER_VALIDATE_URL) ? $url : '';
+}
+
+/** Sprachcode in Kleinbuchstaben ("DE" -> "de", "pt-br"), '' bei allem, was kein Code ist. */
+function normalize_lang_code(string $code): string {
+    $code = strtolower(trim($code));
+    return preg_match('/^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$/', $code) ? $code : '';
+}
+
+/** Macht aus einem Titel oder einer Eingabe eine Seitenadresse (klein, a-z, 0-9, Bindestriche). */
+function slugify(string $text): string {
+    $text = strtr(mb_strtolower($text, 'UTF-8'), ['ä' => 'ae', 'ö' => 'oe', 'ü' => 'ue', 'ß' => 'ss']);
+    return trim(preg_replace('/[^a-z0-9]+/', '-', $text) ?? '', '-');
+}
+
+/** Rechtstext-Typen, die jede Website braucht -- im Admin nicht loeschbar. */
+const PROTECTED_DOC_TYPES = ['impressum', 'privacy', 'datenschutz'];
+
+/** Nimmt Eingaben wie "https://Legal.Beispiel.de/" an und liefert den reinen Hostnamen ('' = ungueltig). */
+function normalize_domain_input(string $input): string {
+    $host = strtolower(trim($input));
+    $host = preg_replace('#^https?://#', '', $host) ?? $host;
+    $host = explode('/', $host, 2)[0];
+    return preg_match('/^[a-z0-9_äöüß.-]+(?::\d+)?$/u', $host) ? $host : '';
 }
 
 /**
@@ -2227,7 +2293,7 @@ function save_translation_for_document(PDO $db, array $doc, string $lang, array 
             'preview_url' => 'https://' . $doc['domain'] . '/' . $lang . '/' . $currentSlugForPreview . '/preview',
             'preview_api_url' => 'https://' . $doc['domain'] . '/api/' . $lang . '/' . $currentSlugForPreview . '/preview'
         ]);
-        log_audit((int)$doc['project_id'], $doc['project_name'], t('editor.audit.scheduled_for', ['title' => $title, 'lang' => strtoupper($lang), 'date' => date('d.m.Y H:i', strtotime($scheduledAt))]), $actor);
+        log_audit((int)$doc['project_id'], $doc['project_name'], t('editor.audit.scheduled_for', ['title' => $title, 'lang' => strtoupper($lang), 'date' => date('d.m.Y H:i', strtotime($scheduledAt))]), $actor, ['document_id' => $docId, 'lang' => $lang]);
         return ['saved' => true, 'needs_confirmation' => false, 'unfilled' => [], 'status' => 'scheduled'];
     }
 
@@ -2240,7 +2306,7 @@ function save_translation_for_document(PDO $db, array $doc, string $lang, array 
         title=excluded.title, slug=excluded.slug, previous_content=translations.content, content=excluded.content, status=excluded.status, change_note=excluded.change_note, source_hash=excluded.source_hash, scheduled_at=NULL, scheduled_title='', scheduled_slug='', scheduled_content='', scheduled_note='', updated_at=CURRENT_TIMESTAMP
     ");
     $stmt->execute([$docId, $lang, $title, $slug, $content, $prevContent, $status, $changeNote, $sourceHash]);
-    record_translation_version($db, $docId, $lang, $title, $slug, $content, $changeNote, $status, $actor);
+    $versionId = record_translation_version($db, $docId, $lang, $title, $slug, $content, $changeNote, $status, $actor);
 
     if ($status === 'published') {
         enqueue_webhook($doc, [
@@ -2257,7 +2323,7 @@ function save_translation_for_document(PDO $db, array $doc, string $lang, array 
         ]);
     }
     $statusLabel = $status === 'published' ? t('editor.audit.status_published') : t('editor.audit.status_draft');
-    log_audit((int)$doc['project_id'], $doc['project_name'], t('editor.audit.saved', ['title' => $title, 'lang' => strtoupper($lang), 'status' => $statusLabel]), $actor);
+    log_audit((int)$doc['project_id'], $doc['project_name'], t('editor.audit.saved', ['title' => $title, 'lang' => strtoupper($lang), 'status' => $statusLabel]), $actor, ['document_id' => $docId, 'lang' => $lang, 'version_id' => $versionId]);
     return ['saved' => true, 'needs_confirmation' => false, 'unfilled' => [], 'status' => $status];
 }
 
@@ -2278,7 +2344,7 @@ function restore_translation_version(PDO $db, array $doc, string $lang, int $ver
     $stmtOld->execute([$docId, $lang]);
     $oldRow = $stmtOld->fetch();
     $prevContent = $oldRow ? $oldRow['content'] : $version['content'];
-    $noteRestored = t('editor.restored_note', ['date' => date('d.m.Y H:i', strtotime($version['created_at']))]);
+    $noteRestored = t('editor.restored_note', ['date' => local_datetime($version['created_at'])]);
 
     if ($sourceHash === null) {
         $primary = (string)($doc['primary_lang'] ?: 'de');
@@ -2297,7 +2363,7 @@ function restore_translation_version(PDO $db, array $doc, string $lang, int $ver
         title=excluded.title, slug=excluded.slug, previous_content=translations.content, content=excluded.content, status='published', change_note=excluded.change_note, source_hash=excluded.source_hash, scheduled_at=NULL, scheduled_title='', scheduled_slug='', scheduled_content='', scheduled_note='', updated_at=CURRENT_TIMESTAMP
     ");
     $stmt->execute([$docId, $lang, $version['title'], $version['slug'], $version['content'], $prevContent, $noteRestored, $sourceHash]);
-    record_translation_version($db, $docId, $lang, $version['title'], $version['slug'], $version['content'], $noteRestored, 'published', $actor);
+    $newVersionId = record_translation_version($db, $docId, $lang, $version['title'], $version['slug'], $version['content'], $noteRestored, 'published', $actor);
 
     enqueue_webhook($doc, [
         'event_type' => 'legal_text.updated',
@@ -2311,7 +2377,7 @@ function restore_translation_version(PDO $db, array $doc, string $lang, int $ver
         'effective_date' => date('c'),
         'updated_at' => date('c')
     ]);
-    log_audit((int)$doc['project_id'], $doc['project_name'], t('editor.audit.restored', ['title' => $version['title'], 'lang' => strtoupper($lang), 'note' => $noteRestored]), $actor);
+    log_audit((int)$doc['project_id'], $doc['project_name'], t('editor.audit.restored', ['title' => $version['title'], 'lang' => strtoupper($lang), 'note' => $noteRestored]), $actor, ['document_id' => $docId, 'lang' => $lang, 'version_id' => $newVersionId]);
     return true;
 }
 
@@ -2435,7 +2501,7 @@ function propose_translation_change(PDO $db, array $doc, string $lang, array $in
         proposed_by=excluded.proposed_by, base_hash=excluded.base_hash, created_at=CURRENT_TIMESTAMP
     ")->execute([$docId, $lang, $title, $slug, $content, $note, $by, $baseHash]);
 
-    log_audit((int)$doc['project_id'], $doc['project_name'], t('editor.audit.proposed', ['title' => $title, 'lang' => strtoupper($lang)]), $by);
+    log_audit((int)$doc['project_id'], $doc['project_name'], t('editor.audit.proposed', ['title' => $title, 'lang' => strtoupper($lang)]), $by, ['document_id' => $docId, 'lang' => $lang]);
     return ['saved' => true, 'sanitize_report' => $report];
 }
 
@@ -2465,6 +2531,11 @@ function approve_pending_change(PDO $db, array $doc, string $lang, bool $confirm
     $stmtSch = $db->prepare("SELECT scheduled_at FROM translations WHERE document_id = ? AND lang = ?");
     $stmtSch->execute([(int)$doc['id'], $lang]);
     $hadScheduled = !empty($stmtSch->fetchColumn());
+    // Im Verlauf soll stehen, wer freigegeben hat und von wem der Text stammt.
+    $approver = $actor ?? ($_SESSION['paragrafy_user_name'] ?? 'Admin');
+    $actor = $pending['proposed_by'] !== '' && $pending['proposed_by'] !== $approver
+        ? t('editor.approved_actor', ['user' => $approver, 'by' => $pending['proposed_by']])
+        : $approver;
     $result = save_translation_for_document($db, $doc, $lang, [
         'title' => $pending['title'], 'slug' => $pending['slug'], 'content' => $pending['content'],
         'status' => 'published', 'change_note' => $pending['change_note'], 'confirm_unfilled' => $confirmUnfilled,
@@ -2640,7 +2711,7 @@ function run_audit_check(array $project, PDO $db): array {
 
     $auditMonths = (int)($project['audit_interval_months'] ?? 12);
     $stmt = $db->prepare("
-        SELECT t.title, t.lang, t.updated_at, dt.title as type_title
+        SELECT t.title, t.lang, MAX(t.updated_at, COALESCE(t.reviewed_at, '')) AS updated_at, dt.title as type_title
         FROM translations t
         JOIN documents d ON t.document_id = d.id
         JOIN doc_types dt ON d.doc_type_id = dt.id
@@ -2657,7 +2728,7 @@ function run_audit_check(array $project, PDO $db): array {
             $diffMonths = (($now->format('Y') - $updated->format('Y')) * 12) + ($now->format('m') - $updated->format('m'));
             if ($diffMonths >= $auditMonths) {
                 $days = $now->diff($updated)->days;
-                $overdue[] = t('db.audit.overdue_item', ['title' => htmlspecialchars($d['title']), 'lang' => strtoupper($d['lang']), 'days' => $days, 'date' => date('d.m.Y', strtotime($d['updated_at']))]);
+                $overdue[] = t('db.audit.overdue_item', ['title' => htmlspecialchars($d['title']), 'lang' => strtoupper($d['lang']), 'days' => $days, 'date' => local_datetime($d['updated_at'], 'd.m.Y')]);
             }
         }
     }
@@ -2826,7 +2897,7 @@ function export_project_backup(PDO $db, int $projectId): array {
             CREATE TABLE projects (
                 id INTEGER PRIMARY KEY, domain TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
                 primary_lang TEXT DEFAULT 'de', active_languages TEXT DEFAULT 'de,en',
-                brand_color TEXT DEFAULT '#F0A63C', logo_url TEXT DEFAULT '',
+                brand_color TEXT DEFAULT '#F0A63C', logo_url TEXT DEFAULT '', website_url TEXT DEFAULT '',
                 deepl_api_key TEXT DEFAULT '', webhook_url TEXT DEFAULT '', webhook_secret TEXT DEFAULT '',
                 audit_interval_months INTEGER DEFAULT 12, smtp_host TEXT DEFAULT '', smtp_port INTEGER DEFAULT 587,
                 smtp_user TEXT DEFAULT '', smtp_pass TEXT DEFAULT '', smtp_secure TEXT DEFAULT 'tls',
@@ -2853,6 +2924,7 @@ function export_project_backup(PDO $db, int $projectId): array {
                 previous_content TEXT DEFAULT '', status TEXT DEFAULT 'draft', change_note TEXT DEFAULT '',
                 source_hash TEXT DEFAULT '', scheduled_at DATETIME DEFAULT NULL, scheduled_title TEXT DEFAULT '',
                 scheduled_slug TEXT DEFAULT '', scheduled_content TEXT DEFAULT '', scheduled_note TEXT DEFAULT '',
+                reviewed_at DATETIME DEFAULT NULL,
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
             );
             CREATE TABLE translation_versions (
@@ -3349,6 +3421,7 @@ function theme_base_css_admin(string $accent = '#F0A63C', bool $enableDarkMode =
         .pg-nav a { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: var(--radius); cursor: pointer; font-size: 13.5px; font-weight: 600; color: var(--text-muted); background-image: linear-gradient(currentColor, currentColor); background-size: 0 1px; background-position: 32px 100%; background-repeat: no-repeat; transition: background-size .15s ease; }
         .pg-nav a:hover { background-color: var(--bg); opacity: 1; background-size: calc(100% - 42px) 1px; }
         .pg-nav a.active { background-color: var(--accent-bg); color: var(--accent); background-size: 0 1px; }
+        .pg-nav-count { margin-left: auto; min-width: 18px; text-align: center; font-size: 11px; font-weight: 700; padding: 1px 5px; border-radius: 999px; background: var(--amber); color: var(--card); }
         .pg-nav-dot { width: 13px; height: 13px; border-radius: 50%; border: 2px solid currentColor; box-sizing: border-box; flex-shrink: 0; opacity: .85; }
         .pg-nav-grid { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 2px; width: 13px; height: 13px; flex-shrink: 0; }
         .pg-nav-grid span { background: currentColor; border-radius: 2px; opacity: .85; }
@@ -3424,9 +3497,25 @@ function theme_base_css_admin(string $accent = '#F0A63C', bool $enableDarkMode =
         .pg-btn-danger:hover { background: var(--red-bg); }
 
         .pg-alert { border-radius: var(--radius); padding: 13px 16px; margin-bottom: 24px; display: flex; align-items: flex-start; gap: 10px; font-size: 13px; border: 1px solid; }
+        .pg-alert-green { background: var(--green-bg); border-color: var(--green); color: var(--green); }
         .pg-alert-amber { background: var(--amber-bg); border-color: var(--amber); color: var(--amber); }
         .pg-alert-red { background: var(--red-bg); border-color: var(--red); color: var(--red); }
         .pg-alert ul { margin: 6px 0 0 18px; padding: 0; }
+
+        @media (max-width: 820px) {
+            .pg-shell { flex-direction: column; }
+            .pg-sidebar { position: static; width: 100%; height: auto; border-right: none; border-bottom: 1px solid var(--border); padding: 14px 16px; }
+            .pg-nav { flex-direction: row; overflow-x: auto; }
+            .pg-nav a { white-space: nowrap; }
+            .pg-nav-count { margin-left: 4px; }
+            .pg-sidebar-spacer, .pg-version-box { display: none; }
+            .pg-viewer-link { margin-bottom: 0; }
+            .pg-topbar { padding: 0 16px; }
+            .pg-content { padding: 20px 16px 60px; }
+            .pg-content .grid, .pg-content .grid-add { grid-template-columns: 1fr; }
+            .pg-table { display: block; overflow-x: auto; }
+            .pg-table th, .pg-table td { padding-left: 14px; padding-right: 14px; }
+        }
 
         .pg-modal-backdrop { position: fixed; inset: 0; background: rgba(20,16,22,.5); display: none; align-items: center; justify-content: center; z-index: 300; padding: 1rem; }
         .pg-modal-backdrop.show { display: flex; }
@@ -3487,6 +3576,9 @@ function render_sidebar(string $active, array $project, array $projects): string
     }
     $items['audit'] = ['/admin/audit?project_id=' . $project['id'], t('admin.common.nav.audit'), 'clock'];
     $items['consent_log'] = ['/admin/consent-log?project_id=' . $project['id'], t('admin.common.nav.consent_log'), 'shield'];
+    $stmtPending = get_db()->prepare("SELECT COUNT(*) FROM pending_changes pc JOIN documents d ON d.id = pc.document_id WHERE d.project_id = ?");
+    $stmtPending->execute([$project['id']]);
+    $pendingCount = (int)$stmtPending->fetchColumn();
     $currentUserName = $_SESSION['paragrafy_user_name'] ?? 'Admin';
     $initials = '';
     foreach (preg_split('/\s+/', trim($currentUserName)) as $part) {
@@ -3528,13 +3620,14 @@ function render_sidebar(string $active, array $project, array $projects): string
                         <span class="pg-nav-dot"></span>
                     <?php endif; ?>
                     <?= $label ?>
+                    <?php if ($key === 'dashboard' && $pendingCount > 0): ?><span class="pg-nav-count" title="<?= htmlspecialchars(t('changes.pending_heading', ['count' => $pendingCount], $pendingCount)) ?>"><?= $pendingCount ?></span><?php endif; ?>
                 </a>
             <?php endforeach; ?>
         </nav>
 
         <div class="pg-sidebar-spacer"></div>
 
-        <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:13px;margin-bottom:10px">
+        <div class="pg-version-box" style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:13px;margin-bottom:10px">
             <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">
                 <span style="width:6px;height:6px;border-radius:50%;background:var(--text-faint);display:inline-block"></span>
                 <span style="font-size:11px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em"><?= $isManagedCloud ? t('admin.common.sidebar.managed_cloud', ['version' => PARAGRAFY_VERSION]) : t('admin.common.sidebar.self_hosted', ['version' => PARAGRAFY_VERSION]) ?></span>
