@@ -9,11 +9,9 @@ error_reporting(E_ALL);
 
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/cache.php';
-if (session_status() === PHP_SESSION_NONE) {
-    $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
-    session_set_cookie_params(['lifetime' => 0, 'path' => '/', 'secure' => $isHttps, 'httponly' => true, 'samesite' => 'Lax']);
-    session_start();
-}
+
+// Bewusst keine Session fuer oeffentliche Seiten: Besucher eines Impressums brauchen kein
+// Cookie. admin.php und install.php starten ihre Session selbst.
 
 if (!is_installed()) {
     require_once __DIR__ . '/install.php';
@@ -24,8 +22,13 @@ $uri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
 $uri = rtrim($uri, '/');
 if ($uri === '') $uri = '/';
 
+// Standard fuer alles Dynamische (Cron, API-Fehler, Skripte). Dokumentseiten und JSON-API
+// ueberschreiben das in check_conditional_request() mit einem oeffentlichen Cache-Header.
+header('Cache-Control: no-store');
+
 if ($uri === '/paragrafy.svg') {
     header('Content-Type: image/svg+xml');
+    header('Cache-Control: public, max-age=86400');
     if (file_exists(__DIR__ . '/paragrafy.svg')) {
         readfile(__DIR__ . '/paragrafy.svg');
     }
@@ -136,11 +139,6 @@ if (!empty($parts) && $parts[0] === 'api') {
 }
 
 if (empty($parts)) {
-    $negotiated = negotiate_document_lang($activeLangs, $primaryLang);
-    if ($negotiated) {
-        header('Location: /' . $negotiated . '/', true, 302);
-        exit;
-    }
     render_public_overview($project, $db, $primaryLang, $primaryLang);
     exit;
 }
@@ -153,14 +151,6 @@ if (count($parts) === 1) {
     }
     $lang = $primaryLang;
     $slug = $first;
-
-    $negotiated = negotiate_document_lang($activeLangs, $primaryLang);
-    if ($negotiated && find_public_translation($db, (int)$project['id'], $negotiated, $slug)) {
-        $suffix = $isPreview ? '/preview' : '';
-        $qs = $_SERVER['QUERY_STRING'] ?? '';
-        header('Location: /' . $negotiated . '/' . $slug . $suffix . ($qs !== '' ? '?' . $qs : ''), true, 302);
-        exit;
-    }
 } else {
     $lang = strtolower($parts[0]);
     $slug = strtolower($parts[1]);
@@ -185,6 +175,18 @@ if (!$trans) {
 $liveSlug = $trans['slug'];
 $etagHash = null;
 
+$stmt = $db->prepare("
+    SELECT t.lang, t.slug, dt.slug as default_slug
+    FROM translations t
+    JOIN documents d ON t.document_id = d.id
+    JOIN doc_types dt ON d.doc_type_id = dt.id
+    WHERE t.document_id = ? AND t.status = 'published'
+    ORDER BY t.lang
+");
+$stmt->execute([$trans['document_id']]);
+$languages = $stmt->fetchAll();
+
+
 if ($isPreview) {
     if (empty($trans['scheduled_at'])) {
         http_response_code(404);
@@ -198,7 +200,10 @@ if ($isPreview) {
 } else {
     $previewContent = $trans['content'];
 
-    $etag = build_public_cache_etag((int)$project['id'], $lang, $liveSlug, $trans['updated_at'], (int)($project['settings_version'] ?? 1), $trans['lang'], (int)$trans['id']);
+    // Alles, was die Seite beeinflusst, ohne updated_at dieser Uebersetzung zu aendern: neue oder
+    // zurueckgezogene Sprachen, eine geplante Neufassung (Hinweisbanner) und die Domain (canonical).
+    $pageState = json_encode([$languages, $trans['scheduled_at'] ?? null, $project['domain']]);
+    $etag = build_public_cache_etag((int)$project['id'], $lang, $liveSlug, $trans['updated_at'], (int)($project['settings_version'] ?? 1), $trans['lang'], (int)$trans['id'], (string)$pageState);
     $etagHash = trim($etag, '"');
     $lastMod = build_public_last_modified($trans['updated_at'], (string)($project['settings_updated_at'] ?? ''));
 
@@ -212,16 +217,6 @@ if ($isPreview) {
         exit;
     }
 }
-
-$stmt = $db->prepare("
-    SELECT t.lang, t.slug, dt.slug as default_slug
-    FROM translations t
-    JOIN documents d ON t.document_id = d.id
-    JOIN doc_types dt ON d.doc_type_id = dt.id
-    WHERE t.document_id = ? AND t.status = 'published'
-");
-$stmt->execute([$trans['document_id']]);
-$languages = $stmt->fetchAll();
 
 $content = replace_placeholders(sanitize_legal_html($previewContent), $project);
 
@@ -237,6 +232,7 @@ echo public_cache_fill_dynamic($html);
 function get_i18n_strings(string $lang): array {
     $dict = [
         'de' => [
+            'to_website' => 'Zur Website',
             'toc' => 'Inhaltsverzeichnis',
             'search_ph' => 'Dokument durchsuchen (z. B. Cookies, Haftung, Widerruf)...',
             'read_time' => '~%d Min. Lesezeit',
@@ -254,11 +250,11 @@ function get_i18n_strings(string $lang): array {
             'preview_banner_link' => 'Aktuelle Fassung ansehen &rarr;',
             'upcoming_banner_text' => 'Geplante Neufassung verfügbar: Diese Bestimmungen werden zum %s aktualisiert.',
             'upcoming_banner_link' => 'Vorab ansehen &rarr;',
-            'powered_by_toc' => 'Bereitgestellt mit Paragrafy',
-            'powered_by_footer' => 'Bereitgestellt über Paragrafy',
+            'powered_by' => 'Bereitgestellt über Paragrafy',
             'lang_fallback_notice' => 'Dieser Text liegt aktuell nicht auf %s vor — hier die verfügbare Version.'
         ],
         'en' => [
+            'to_website' => 'Visit website',
             'toc' => 'Table of Contents',
             'search_ph' => 'Search document (e.g. cookies, liability, revocation)...',
             'read_time' => '~%d min read',
@@ -276,11 +272,11 @@ function get_i18n_strings(string $lang): array {
             'preview_banner_link' => 'View current version &rarr;',
             'upcoming_banner_text' => 'Upcoming revision available: these terms will be updated on %s.',
             'upcoming_banner_link' => 'Preview now &rarr;',
-            'powered_by_toc' => 'Powered by Paragrafy',
-            'powered_by_footer' => 'Powered by Paragrafy',
+            'powered_by' => 'Powered by Paragrafy',
             'lang_fallback_notice' => 'This document isn\'t available in %s yet — showing the available version instead.'
         ],
         'es' => [
+            'to_website' => 'Ir al sitio web',
             'toc' => 'Índice de contenidos',
             'search_ph' => 'Buscar en el documento (ej. cookies, responsabilidad)...',
             'read_time' => '~%d min de lectura',
@@ -298,11 +294,11 @@ function get_i18n_strings(string $lang): array {
             'preview_banner_link' => 'Ver versión actual &rarr;',
             'upcoming_banner_text' => 'Nueva versión programada disponible: estas condiciones se actualizarán el %s.',
             'upcoming_banner_link' => 'Ver vista previa &rarr;',
-            'powered_by_toc' => 'Desarrollado con Paragrafy',
-            'powered_by_footer' => 'Desarrollado con Paragrafy',
+            'powered_by' => 'Desarrollado con Paragrafy',
             'lang_fallback_notice' => 'Este documento todavía no está disponible en %s — se muestra la versión disponible.'
         ],
         'fr' => [
+            'to_website' => 'Vers le site web',
             'toc' => 'Table des matières',
             'search_ph' => 'Rechercher dans le document (ex. cookies, responsabilité)...',
             'read_time' => '~%d min de lecture',
@@ -320,11 +316,11 @@ function get_i18n_strings(string $lang): array {
             'preview_banner_link' => 'Voir la version actuelle &rarr;',
             'upcoming_banner_text' => 'Nouvelle version prévue : ces dispositions seront mises à jour le %s.',
             'upcoming_banner_link' => 'Aperçu anticipé &rarr;',
-            'powered_by_toc' => 'Propulsé par Paragrafy',
-            'powered_by_footer' => 'Propulsé par Paragrafy',
+            'powered_by' => 'Propulsé par Paragrafy',
             'lang_fallback_notice' => 'Ce document n\'est pas encore disponible en %s — voici la version disponible.'
         ],
         'it' => [
+            'to_website' => 'Vai al sito web',
             'toc' => 'Indice dei contenuti',
             'search_ph' => 'Cerca nel documento (es. cookie, responsabilità)...',
             'read_time' => '~%d min di lettura',
@@ -342,11 +338,11 @@ function get_i18n_strings(string $lang): array {
             'preview_banner_link' => 'Vedi versione attuale &rarr;',
             'upcoming_banner_text' => 'Nuova versione pianificata disponibile: queste disposizioni saranno aggiornate il %s.',
             'upcoming_banner_link' => 'Anteprima anticipata &rarr;',
-            'powered_by_toc' => 'Offerto da Paragrafy',
-            'powered_by_footer' => 'Offerto da Paragrafy',
+            'powered_by' => 'Offerto da Paragrafy',
             'lang_fallback_notice' => 'Questo documento non è ancora disponibile in %s — ecco la versione disponibile.'
         ],
         'nl' => [
+            'to_website' => 'Naar de website',
             'toc' => 'Inhoudsopgave',
             'search_ph' => 'Document doorzoeken (bijv. cookies, aansprakelijkheid)...',
             'read_time' => '~%d min leestijd',
@@ -364,8 +360,7 @@ function get_i18n_strings(string $lang): array {
             'preview_banner_link' => 'Huidige versie bekijken &rarr;',
             'upcoming_banner_text' => 'Geplande wijziging beschikbaar: deze bepalingen worden bijgewerkt op %s.',
             'upcoming_banner_link' => 'Vooraf bekijken &rarr;',
-            'powered_by_toc' => 'Mogelijk gemaakt door Paragrafy',
-            'powered_by_footer' => 'Mogelijk gemaakt door Paragrafy',
+            'powered_by' => 'Mogelijk gemaakt door Paragrafy',
             'lang_fallback_notice' => 'Dit document is nog niet beschikbaar in %s — hier de beschikbare versie.'
         ]
     ];
@@ -538,32 +533,67 @@ function handle_json_api(array $parts, array $project, PDO $db, string $primaryL
 }
 
 /**
- * render_public_document() enthaelt zwei Stellen, die trotz gleichem $trans['updated_at']
- * pro Request unterschiedlich sein koennen (aktuelles Jahr im Footer, UI-Locale-Switcher
- * inkl. $_GET-Query). Damit der File-Cache trotzdem die vollstaendige Seite als String
- * speichern kann, rendert render_public_document() an diesen Stellen Sentinel-Tokens statt
- * der Live-Werte; diese Funktion ersetzt sie unmittelbar vor der Auslieferung (egal ob der
- * HTML-String frisch gerendert oder aus dem Datei-Cache gelesen wurde).
+ * Das Jahr im Footer ist das Einzige, was sich bei unveraendertem Text pro Request aendern kann.
+ * Damit der Datei-Cache trotzdem die ganze Seite speichert, steht dort ein Platzhalter, der erst
+ * bei der Auslieferung ersetzt wird.
  */
 function public_cache_fill_dynamic(string $html): string {
-    return str_replace(
-        ['__CACHE_YEAR__', '__CACHE_LOCALE_SWITCHER__'],
-        [date('Y'), render_locale_switcher()],
-        $html
-    );
+    return str_replace('__CACHE_YEAR__', date('Y'), $html);
+}
+
+/** Favicon-Tag mit passendem MIME-Typ -- Logos sind oft PNG, nicht SVG. */
+function favicon_tag(string $url): string {
+    $ext = strtolower(pathinfo((string)parse_url($url, PHP_URL_PATH), PATHINFO_EXTENSION));
+    $type = ['svg' => 'image/svg+xml', 'png' => 'image/png', 'ico' => 'image/x-icon', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'webp' => 'image/webp'][$ext] ?? '';
+    return '<link rel="icon"' . ($type !== '' ? ' type="' . $type . '"' : '') . ' href="' . htmlspecialchars($url) . '">';
+}
+
+/** "Bereitgestellt über Paragrafy" mit Link auf den Produktnamen. */
+function powered_by_html(array $i18n): string {
+    return str_replace('Paragrafy', '<a href="' . PARAGRAFY_WEBSITE . '" target="_blank" rel="noopener">Paragrafy</a>', htmlspecialchars($i18n['powered_by']));
+}
+
+/**
+ * Leitet Besucher von einer Adresse ohne Sprachpraefix (/, /impressum) auf ihre Browsersprache.
+ * Bewusst im Browser statt per 302 anhand von Accept-Language: vor vielen Instanzen haengt ein
+ * CDN, das "/" fuer alle gemeinsam cacht -- dort haette sonst der erste Besucher die Sprache
+ * fuer alle anderen festgelegt. Steht die Hauptsprache in der Wunschliste vor allen anderen
+ * verfuegbaren Sprachen, passiert nichts.
+ *
+ * @param array<string,string> $urls Sprachcode => Zielpfad (nur veroeffentlichte Sprachen)
+ */
+function language_redirect_script(array $urls, string $currentLang): string {
+    unset($urls[$currentLang]);
+    if (!$urls) {
+        return '';
+    }
+    $flags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_SLASHES;
+    return '<script>(function(){'
+        . 'var urls=' . json_encode($urls, $flags) . ',cur=' . json_encode($currentLang, $flags) . ',l=navigator.languages||[navigator.language||""];'
+        . 'var p=location.pathname.replace(/\/+$/,"").slice(1).toLowerCase();if(p.indexOf("/")>-1||p===cur)return;'
+        . 'for(var i=0;i<l.length;i++){var f=String(l[i]).toLowerCase(),c=[f,f.split("-")[0]];'
+        . 'for(var k=0;k<2;k++){if(c[k]===cur)return;'
+        . 'if(Object.prototype.hasOwnProperty.call(urls,c[k])){location.replace(urls[c[k]]+location.search+location.hash);return;}}}'
+        . '})();</script>';
 }
 
 function render_public_document(array $project, array $trans, string $content, array $languages, string $currentLang, bool $isPreview = false, ?string $liveSlug = null, ?string $fallbackFromLang = null): void {
     $liveSlug = $liveSlug ?? $trans['slug'];
-    $brand = htmlspecialchars($project['brand_color'] ?: '#F0A63C');
     $logoUrl = $project['logo_url'] ?: '/paragrafy.svg';
+    $websiteUrl = project_website_url($project);
     $i18n = get_i18n_strings($currentLang);
 
     $wordCount = str_word_count(strip_tags($content));
     $readMinutes = max(1, (int)ceil($wordCount / 200));
     $readTimeStr = sprintf($i18n['read_time'], $readMinutes);
-    $lastUpdatedStr = sprintf($i18n['last_updated'], date('d.m.Y', strtotime($trans['updated_at'])));
+    $lastUpdatedStr = sprintf($i18n['last_updated'], local_datetime($trans['updated_at'], 'd.m.Y'));
     $hasUpcoming = !$isPreview && !empty($trans['scheduled_at']);
+
+    $langUrls = [];
+    foreach ($languages as $l) {
+        $langUrls[$l['lang']] = '/' . $l['lang'] . '/' . ($l['slug'] ?: $l['default_slug']);
+    }
+    $absoluteBase = $project['domain'] !== 'localhost' ? 'https://' . $project['domain'] : '';
     ?>
     <!DOCTYPE html>
     <html lang="<?= htmlspecialchars($currentLang) ?>">
@@ -572,7 +602,16 @@ function render_public_document(array $project, array $trans, string $content, a
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <?php if ($isPreview): ?><meta name="robots" content="noindex, nofollow"><?php endif; ?>
         <title><?= htmlspecialchars($trans['title']) ?><?= $isPreview ? htmlspecialchars($i18n['preview_suffix']) : '' ?> - <?= htmlspecialchars($project['name']) ?></title>
-        <link rel="icon" type="image/svg+xml" href="<?= htmlspecialchars($logoUrl) ?>">
+        <?php if (!$isPreview): ?>
+        <?= language_redirect_script($langUrls, $currentLang) ?>
+        <?php if ($absoluteBase !== ''): ?>
+        <link rel="canonical" href="<?= htmlspecialchars($absoluteBase . '/' . $currentLang . '/' . $liveSlug) ?>">
+        <?php if (count($langUrls) > 1): foreach ($langUrls as $code => $url): ?>
+        <link rel="alternate" hreflang="<?= htmlspecialchars($code) ?>" href="<?= htmlspecialchars($absoluteBase . $url) ?>">
+        <?php endforeach; endif; ?>
+        <?php endif; ?>
+        <?php endif; ?>
+        <?= favicon_tag($logoUrl) ?>
         <?= theme_head_tags() ?>
         <?= theme_base_css($project['brand_color'] ?: '#F0A63C', false) ?>
         <style>
@@ -587,10 +626,11 @@ function render_public_document(array $project, array $trans, string $content, a
             .brand-wrap img { width: 30px; height: 30px; border-radius: 7px; }
             .brand-name { font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 800; font-size: 17px; color: #fff; }
 
-            .header-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+            .header-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+            .lang-switch { display: flex; gap: 6px; }
             .lang-switch a { text-decoration: none; padding: 6px 14px; border-radius: 7px; font-size: 12px; border: 1px solid rgba(255,255,255,0.16); color: rgba(255,255,255,0.6); font-weight: 700; }
             .lang-switch a.active { background: var(--accent); color: #fff; border-color: var(--accent); }
-            .btn-action { background: transparent; border: 1px solid rgba(255,255,255,0.16); color: rgba(255,255,255,0.75); padding: 6px 14px; border-radius: 7px; font-size: 12px; cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; font-family: 'IBM Plex Sans', sans-serif; }
+            .btn-action { background: transparent; border: 1px solid rgba(255,255,255,0.16); color: rgba(255,255,255,0.75); padding: 6px 14px; border-radius: 7px; font-size: 12px; cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; font-family: 'IBM Plex Sans', sans-serif; text-decoration: none; }
             .btn-action:hover { border-color: rgba(255,255,255,0.4); color: #fff; }
 
             h1 { font-size: 32px; margin: 0 0 14px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.2; color: #fff; }
@@ -623,11 +663,16 @@ function render_public_document(array $project, array $trans, string $content, a
             .toc-link { display: block; font-size: 13px; color: var(--text-muted); text-decoration: none; border-left: 2px solid transparent; padding-left: 10px; margin-left: -11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
             .toc-link:hover { color: var(--text); }
             .toc-link.active { color: var(--accent); font-weight: 600; border-left-color: var(--accent); }
-            .toc-brand { display: flex; align-items: center; gap: 6px; margin-top: 28px; font-size: 12px; color: var(--text-faint); font-weight: 500; }
-            .toc-brand img { width: 15px; height: 15px; border-radius: 4px; display: block; }
+            .toc-link.toc-sub { padding-left: 22px; font-size: 12.5px; }
+            .toc-mobile { display: none; border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; margin-bottom: 20px; font-size: 13.5px; }
+            .toc-mobile summary { cursor: pointer; font-weight: 700; }
+            .toc-mobile .toc-list { margin-top: 12px; max-height: 50vh; }
+            .toc-mobile .toc-link { margin-left: 0; white-space: normal; }
+            @media (max-width: 980px) { .toc-mobile { display: block; } }
 
-            footer { text-align: center; padding-bottom: 2rem; font-size: 12px; color: var(--text-faint); }
-            @media print { .header-actions, .toc-sidebar, .search-box, .anchor-link, .hero a, .preview-banner, footer { display: none; } .hero { background: #fff; padding: 0; } h1, .brand-name { color: #000; } .wrapper { display: block; padding: 0; } body { background: #fff; color: #000; } }
+            footer { text-align: center; padding: 0 20px 2rem; font-size: 12px; color: var(--text-faint); }
+            footer a { color: inherit; text-decoration: underline; }
+            @media print { .header-actions, .toc-sidebar, .toc-mobile, .search-box, .anchor-link, .hero a, .preview-banner, footer { display: none; } .hero { background: #fff; padding: 0; } h1, .brand-name { color: #000; } .wrapper { display: block; padding: 0; } body { background: #fff; color: #000; } }
         </style>
     </head>
     <body>
@@ -639,13 +684,16 @@ function render_public_document(array $project, array $trans, string $content, a
                         <span class="brand-name"><?= htmlspecialchars($project['name']) ?></span>
                     </a>
                     <div class="header-actions">
+                        <?php if (count($langUrls) > 1): ?>
                         <div class="lang-switch">
-                            <?php foreach ($languages as $l): ?>
-                                <a href="/<?= htmlspecialchars($l['lang']) ?>/<?= htmlspecialchars($l['slug'] ?: $l['default_slug']) ?><?= $isPreview ? '/preview' : '' ?>" class="<?= $l['lang'] === $currentLang ? 'active' : '' ?>">
-                                    <?= strtoupper(htmlspecialchars($l['lang'])) ?>
-                                </a>
+                            <?php foreach ($langUrls as $code => $url): ?>
+                                <a href="<?= htmlspecialchars($url) ?>" hreflang="<?= htmlspecialchars($code) ?>" title="<?= htmlspecialchars(lang_meta($code)['label']) ?>" class="<?= $code === $currentLang ? 'active' : '' ?>"><?= htmlspecialchars(strtoupper($code)) ?></a>
                             <?php endforeach; ?>
                         </div>
+                        <?php endif; ?>
+                        <?php if ($websiteUrl !== ''): ?>
+                            <a href="<?= htmlspecialchars($websiteUrl) ?>" class="btn-action"><?= svg_icon('external', '', 14) ?> <?= htmlspecialchars($i18n['to_website']) ?></a>
+                        <?php endif; ?>
                         <button onclick="window.print()" class="btn-action" title="<?= htmlspecialchars($i18n['print_title']) ?>">
                             <?= svg_icon('print', '', 14) ?> <?= htmlspecialchars($i18n['print']) ?>
                         </button>
@@ -686,6 +734,10 @@ function render_public_document(array $project, array $trans, string $content, a
 
         <div class="wrapper">
             <main>
+                <details class="toc-mobile">
+                    <summary><?= htmlspecialchars($i18n['toc']) ?></summary>
+                    <ul class="toc-list" id="tocListMobile" style="padding:0"></ul>
+                </details>
                 <div class="content" id="documentContent">
                     <?= $content ?>
                 </div>
@@ -694,13 +746,11 @@ function render_public_document(array $project, array $trans, string $content, a
             <aside class="toc-sidebar">
                 <div class="toc-title"><?= htmlspecialchars($i18n['toc']) ?></div>
                 <ul class="toc-list" id="tocList" style="list-style:none;padding:0;margin:0"></ul>
-                <div class="toc-brand"><img src="<?= htmlspecialchars($logoUrl) ?>" alt=""> <?= htmlspecialchars($i18n['powered_by_toc']) ?></div>
             </aside>
         </div>
 
         <footer>
-            &copy; __CACHE_YEAR__ <?= htmlspecialchars($project['company_name'] ?: $project['name']) ?> &bull; <?= htmlspecialchars($i18n['powered_by_footer']) ?>
-            __CACHE_LOCALE_SWITCHER__
+            &copy; __CACHE_YEAR__ <?= htmlspecialchars($project['company_name'] ?: $project['name']) ?> &bull; <?= powered_by_html($i18n) ?>
         </footer>
 
         <script>
@@ -708,9 +758,11 @@ function render_public_document(array $project, array $trans, string $content, a
                 const content = document.getElementById('documentContent');
                 const headings = content.querySelectorAll('h1, h2, h3');
                 const tocList = document.getElementById('tocList');
+                const tocListMobile = document.getElementById('tocListMobile');
 
                 if (headings.length === 0) {
                     document.querySelector('.toc-sidebar').style.display = 'none';
+                    document.querySelector('.toc-mobile').style.display = 'none';
                     document.querySelector('.wrapper').style.gridTemplateColumns = '1fr';
                     return;
                 }
@@ -718,15 +770,16 @@ function render_public_document(array $project, array $trans, string $content, a
                 headings.forEach((h, idx) => {
                     const id = 'section-' + idx;
                     h.id = id;
+                    const label = h.textContent.trim();
 
                     const anchor = document.createElement('a');
                     anchor.className = 'anchor-link';
                     anchor.href = '#' + id;
                     anchor.innerHTML = '#';
-                    anchor.title = '<?= htmlspecialchars($i18n['copy_anchor']) ?>';
+                    anchor.title = <?= json_encode($i18n['copy_anchor'], JSON_HEX_TAG | JSON_UNESCAPED_UNICODE) ?>;
                     anchor.onclick = (e) => {
                         e.preventDefault();
-                        navigator.clipboard.writeText(window.location.origin + window.location.pathname + '#' + id);
+                        if (navigator.clipboard) navigator.clipboard.writeText(window.location.origin + window.location.pathname + '#' + id);
                         window.location.hash = id;
                     };
                     h.appendChild(anchor);
@@ -736,17 +789,27 @@ function render_public_document(array $project, array $trans, string $content, a
                     const link = document.createElement('a');
                     link.className = 'toc-link' + (h.tagName === 'H3' ? ' toc-sub' : '');
                     link.href = '#' + id;
-                    link.innerText = h.childNodes[0].nodeValue.trim();
+                    link.textContent = label;
+                    link.title = label;
                     link.dataset.target = id;
                     li.appendChild(link);
                     tocList.appendChild(li);
+                    const liMobile = li.cloneNode(true);
+                    liMobile.firstChild.addEventListener('click', () => { document.querySelector('.toc-mobile').open = false; });
+                    tocListMobile.appendChild(liMobile);
                 });
+
+                // Die Anker entstehen erst hier -- einen mitgebrachten #section-Link deshalb selbst anspringen.
+                if (/^#section-\d+$/.test(location.hash)) {
+                    const target = document.getElementById(location.hash.slice(1));
+                    if (target) target.scrollIntoView();
+                }
 
                 const observer = new IntersectionObserver((entries) => {
                     entries.forEach(entry => {
                         if (entry.isIntersecting) {
-                            document.querySelectorAll('.toc-link').forEach(l => l.classList.remove('active'));
-                            const activeLink = document.querySelector(`.toc-link[data-target="${entry.target.id}"]`);
+                            tocList.querySelectorAll('.toc-link').forEach(l => l.classList.remove('active'));
+                            const activeLink = tocList.querySelector(`.toc-link[data-target="${entry.target.id}"]`);
                             if (activeLink) {
                                 activeLink.classList.add('active');
                                 // Lange Verzeichnisse: aktiven Eintrag in der Liste sichtbar halten (nur die Liste scrollen, nicht die Seite)
@@ -782,8 +845,8 @@ function render_public_document(array $project, array $trans, string $content, a
 }
 
 function render_public_overview(array $project, PDO $db, string $lang, string $primaryLang): void {
-    $brand = htmlspecialchars($project['brand_color'] ?: '#F0A63C');
     $logoUrl = $project['logo_url'] ?: '/paragrafy.svg';
+    $websiteUrl = project_website_url($project);
     $i18n = get_i18n_strings($lang);
 
     // Dokumente + alle veroeffentlichten Uebersetzungen getrennt laden (statt eines
@@ -818,14 +881,27 @@ function render_public_overview(array $project, PDO $db, string $lang, string $p
             'fallback_lang' => $best['lang'] ?? null,
         ];
     }
+
+    // Umschalter und Weiterleitung nur fuer Sprachen, in denen es wirklich Texte gibt.
+    $langUrls = [];
+    foreach ($translationsByDoc as $rows) {
+        foreach ($rows as $t) {
+            $langUrls[$t['lang']] = '/' . $t['lang'] . '/';
+        }
+    }
+    uksort($langUrls, fn($a, $b) => [$a !== $primaryLang, $a] <=> [$b !== $primaryLang, $b]);
+    $showLangSwitch = count($langUrls) > 1 || ($langUrls && !isset($langUrls[$lang]));
+
+    header('Cache-Control: no-cache');
     ?>
     <!DOCTYPE html>
     <html lang="<?= htmlspecialchars($lang) ?>">
     <head>
         <meta charset="utf-8">
+        <?= language_redirect_script($langUrls, $lang) ?>
         <title><?= htmlspecialchars($i18n['overview_title']) ?> - <?= htmlspecialchars($project['name']) ?></title>
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <link rel="icon" type="image/svg+xml" href="<?= htmlspecialchars($logoUrl) ?>">
+        <?= favicon_tag($logoUrl) ?>
         <?= theme_head_tags() ?>
         <?= theme_base_css($project['brand_color'] ?: '#F0A63C', false) ?>
         <style>
@@ -838,26 +914,37 @@ function render_public_overview(array $project, PDO $db, string $lang, string $p
             li a { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; color: var(--text); text-decoration: none; font-weight: 600; font-size: 14px; }
             li a:hover { border-color: var(--accent); }
             li a span:last-child { color: var(--text-faint); }
-            .toc-brand { display: flex; justify-content: center; align-items: center; gap: 6px; margin-top: 14px; font-size: 12px; color: var(--text-faint); font-weight: 500; }
-            .toc-brand img { width: 15px; height: 15px; border-radius: 4px; display: block; }
+            .head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+            .lang-switch { display: flex; gap: 6px; }
+            .lang-switch a { text-decoration: none; padding: 5px 11px; border-radius: 7px; font-size: 12px; border: 1px solid var(--border); color: var(--text-muted); font-weight: 700; }
+            .lang-switch a.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+            .to-website { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
+            .foot { font-size: 12px; color: var(--text-faint); text-align: center; line-height: 1.6; margin: 24px 0 0; }
+            .foot a { color: inherit; text-decoration: underline; }
         </style>
     </head>
     <body>
         <div class="box">
-            <div class="head-logo">
-                <img src="<?= htmlspecialchars($logoUrl) ?>" alt="Logo">
-                <span><?= htmlspecialchars($project['name']) ?></span>
+            <div class="head">
+                <div class="head-logo">
+                    <img src="<?= htmlspecialchars($logoUrl) ?>" alt="">
+                    <span><?= htmlspecialchars($project['name']) ?></span>
+                </div>
+                <?php if ($showLangSwitch): ?>
+                    <div class="lang-switch">
+                        <?php foreach ($langUrls as $code => $url): ?>
+                            <a href="<?= htmlspecialchars($url) ?>" hreflang="<?= htmlspecialchars($code) ?>" title="<?= htmlspecialchars(lang_meta($code)['label']) ?>" class="<?= $code === $lang ? 'active' : '' ?>"><?= htmlspecialchars(strtoupper($code)) ?></a>
+                        <?php endforeach; ?>
+                    </div>
+                <?php endif; ?>
             </div>
             <p style="font-size:14px;color:var(--text-muted);margin:0 0 20px;"><?= htmlspecialchars($i18n['overview_sub']) ?></p>
             <ul>
                 <?php foreach ($docs as $doc): ?>
                     <?php if ($doc['title']): ?>
                         <li>
-                            <!-- Immer default_slug (dt.slug, projektweit eindeutig per UNIQUE-Constraint)
-                                 statt der aufgeloesten Uebersetzung eigenem Slug: der eigene Slug ist NICHT
-                                 global eindeutig und koennte beim Aufruf ueber find_public_translation()/
-                                 find_public_translation_with_fallback() als mehrdeutig verworfen werden,
-                                 obwohl die Uebersicht das Dokument hier eindeutig kannte. -->
+                            <?php /* default_slug statt des Uebersetzungs-Slugs: nur der ist projektweit eindeutig,
+                                 ein mehrdeutiger Slug wuerde beim Aufruf verworfen. */ ?>
                             <a href="/<?= htmlspecialchars($lang) ?>/<?= htmlspecialchars($doc['default_slug']) ?>">
                                 <span><?= htmlspecialchars($doc['title']) ?><?php if ($doc['is_fallback']): ?> <span style="font-size:10px;font-weight:700;color:var(--text-faint);border:1px solid var(--border);border-radius:4px;padding:1px 5px;vertical-align:middle;"><?= htmlspecialchars(strtoupper($doc['fallback_lang'])) ?></span><?php endif; ?></span>
                                 <span>&rarr;</span>
@@ -866,35 +953,14 @@ function render_public_overview(array $project, PDO $db, string $lang, string $p
                     <?php endif; ?>
                 <?php endforeach; ?>
             </ul>
-            <p style="font-size:11px;color:var(--text-faintest);line-height:1.5;text-align:center;margin:22px 0 0"><?= htmlspecialchars($i18n['overview_title']) ?></p>
-            <div class="toc-brand"><img src="<?= htmlspecialchars($logoUrl) ?>" alt=""> <?= htmlspecialchars($i18n['powered_by_toc']) ?></div>
-            <?= render_locale_switcher() ?>
+            <?php if ($websiteUrl !== ''): ?>
+                <p style="margin:20px 0 0;text-align:center"><a class="to-website" href="<?= htmlspecialchars($websiteUrl) ?>">&larr; <?= htmlspecialchars($i18n['to_website']) ?></a></p>
+            <?php endif; ?>
+            <p class="foot">&copy; <?= date('Y') ?> <?= htmlspecialchars($project['company_name'] ?: $project['name']) ?> &bull; <?= powered_by_html($i18n) ?></p>
         </div>
     </body>
     </html>
     <?php
-}
-
-/**
- * Small language switcher for admin-facing UI chrome on public pages
- * (distinct from the document content-language switcher above, which is
- * driven by lang_meta()/active_languages). Links to the current URL with
- * ?locale=xx appended, using the labels/flags from ui_locales().
- */
-function render_locale_switcher(): string {
-    $locales = ui_locales();
-    $current = current_locale();
-    $qs = $_GET ?? [];
-    $links = [];
-    foreach ($locales as $code => $meta) {
-        $qs['locale'] = $code;
-        $href = htmlspecialchars('?' . http_build_query($qs));
-        $label = htmlspecialchars(($meta['flag'] ?? '') . ' ' . ($meta['label'] ?? strtoupper($code)));
-        $active = $code === $current ? ' style="font-weight:700;text-decoration:underline"' : '';
-        $links[] = '<a href="' . $href . '"' . $active . '>' . $label . '</a>';
-    }
-    if (empty($links)) return '';
-    return '<div style="margin-top:8px;font-size:11px;display:flex;gap:8px;justify-content:center;opacity:0.8"><span>' . htmlspecialchars(t('public.locale_switch_label')) . ':</span> ' . implode(' ', $links) . '</div>';
 }
 
 function render_public_404(array $project, string $lang): void {
@@ -904,6 +970,7 @@ function render_public_404(array $project, string $lang): void {
     <html lang="<?= htmlspecialchars($lang) ?>">
     <head>
         <meta charset="utf-8"><title>404 - <?= htmlspecialchars($i18n['not_found_title']) ?></title>
+        <?= favicon_tag($project['logo_url'] ?: '/paragrafy.svg') ?>
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <?= theme_head_tags() ?>
         <?= theme_base_css($project['brand_color'] ?: '#F0A63C', false) ?>
@@ -912,7 +979,6 @@ function render_public_404(array $project, string $lang): void {
         <h2 style="font-size:20px;font-weight:800;"><?= htmlspecialchars($i18n['not_found_title']) ?></h2>
         <p style="color:var(--text-muted)"><?= htmlspecialchars($i18n['not_found_desc']) ?></p>
         <p><a href="/<?= htmlspecialchars($lang) ?>" style="font-weight:700;">&larr; <?= htmlspecialchars($i18n['back_to_overview']) ?></a></p>
-        <?= render_locale_switcher() ?>
     </body></html>
     <?php
 }
@@ -1051,7 +1117,7 @@ function render_consent_js(?array $project): void {
             FROM translations t
             JOIN documents d ON t.document_id = d.id
             JOIN doc_types dt ON d.doc_type_id = dt.id
-            WHERE d.project_id = ? AND t.lang = ? AND dt.slug = 'datenschutz' AND t.status = 'published'
+            WHERE d.project_id = ? AND t.lang = ? AND dt.slug IN ('datenschutz', 'privacy') AND t.status = 'published'
             LIMIT 1
         ");
         $stmt->execute([$project['id'], $primaryLang]);

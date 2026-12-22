@@ -17,3 +17,6 @@ jobs:
 
       - name: Lint PHP files
         run: find . -name '*.php' -not -path './vendor/*' -print0 | xargs -0 -n1 php -l
+
+      - name: Run diff test
+        run: php tests/changes-test.php

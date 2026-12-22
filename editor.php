@@ -9,9 +9,12 @@ if (empty($_SESSION['paragrafy_admin'])) {
     exit;
 }
 
+require_once __DIR__ . '/changes.php';
+
 $db = get_db();
 $docId = (int)($_GET['doc_id'] ?? 0);
-$targetLang = strtolower($_GET['lang'] ?? 'de');
+// Sprachcodes stehen unten in URLs und Inline-JavaScript -- nur gueltige Codes durchlassen.
+$targetLang = normalize_lang_code((string)($_GET['lang'] ?? '')) ?: 'de';
 
 $doc = load_document_context($db, $docId);
 
@@ -28,7 +31,7 @@ if (!user_can_access_project($db, (int)$doc['project_id'])) {
 
 require_csrf();
 
-$stmtAll = $db->prepare("SELECT lang, title, content, updated_at, scheduled_at FROM translations WHERE document_id = ?");
+$stmtAll = $db->prepare("SELECT lang, title, content, previous_content, updated_at, scheduled_at FROM translations WHERE document_id = ?");
 $stmtAll->execute([$docId]);
 $allTranslations = [];
 foreach ($stmtAll->fetchAll() as $row) {
@@ -38,6 +41,8 @@ foreach ($stmtAll->fetchAll() as $row) {
 $activeLangs = array_filter(array_map('trim', explode(',', $doc['active_languages'] ?? 'de,en')));
 $defaultRefLang = $doc['primary_lang'] ?: 'de';
 if ($targetLang === $defaultRefLang) {
+    // Die Hauptsprache wird selbst bearbeitet: mit einer anderen Sprache vergleichen, am liebsten einer mit Inhalt.
+    $defaultRefLang = array_values(array_diff($activeLangs, [$targetLang]))[0] ?? $defaultRefLang;
     foreach ($activeLangs as $l) {
         if ($l !== $targetLang && !empty($allTranslations[$l]['content'])) {
             $defaultRefLang = $l;
@@ -45,10 +50,9 @@ if ($targetLang === $defaultRefLang) {
         }
     }
 }
-$sourceLang = strtolower($_GET['ref_lang'] ?? $defaultRefLang);
+$sourceLang = normalize_lang_code((string)($_GET['ref_lang'] ?? '')) ?: $defaultRefLang;
 
 $sourceTrans = $allTranslations[$sourceLang] ?? ['title' => $doc['type_title'], 'content' => t('editor.no_text_placeholder')];
-$currentSourceHash = md5($sourceTrans['content'] ?? '');
 
 // DeepL AJAX Bidirektionaler Übersetzungs-Endpunkt
 if (isset($_POST['action']) && $_POST['action'] === 'deepl_translate') {
@@ -142,7 +146,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'change_note' => $_POST['change_note'] ?? '',
             'scheduled_at' => !empty($_POST['scheduled_at']) ? str_replace('T', ' ', trim($_POST['scheduled_at'])) . ':00' : null,
             'confirm_unfilled' => ($_POST['confirm_unfilled'] ?? '') === '1',
-            'source_hash' => $currentSourceHash,
         ]);
         $pendingPublishConfirm = $result['needs_confirmation'];
         $pendingUnfilledTokens = $result['unfilled'];
@@ -155,8 +158,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     if ($action === 'approve_pending' || $action === 'discard_pending') {
+        // Ein Agent kann seinen Vorschlag jederzeit ersetzen: nur ueber den Text entscheiden, der angezeigt wurde.
+        $shown = get_pending_change($db, $docId, $targetLang);
+        if (!$shown || !hash_equals(translation_state_hash($shown), (string)($_POST['proposal_hash'] ?? ''))) {
+            header('Location: ' . ($shown ? '/admin/change?pending=' . (int)$shown['id'] . '&msg=proposal_changed' : '/admin?msg=change_gone'));
+            exit;
+        }
         if ($action === 'discard_pending') {
             discard_pending_change($db, $docId, $targetLang);
+            log_audit((int)$doc['project_id'], $doc['project_name'], t('editor.audit.proposal_discarded', ['title' => $shown['title'], 'lang' => strtoupper($targetLang), 'by' => $shown['proposed_by']]), null, ['document_id' => $docId, 'lang' => $targetLang]);
             header("Location: /admin/edit?doc_id=$docId&lang=$targetLang&msg=pending_discarded");
             exit;
         }
@@ -169,7 +179,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     if ($action === 'restore_version') {
-        restore_translation_version($db, $doc, $targetLang, (int)($_POST['version_id'] ?? 0), null, $currentSourceHash);
+        restore_translation_version($db, $doc, $targetLang, (int)($_POST['version_id'] ?? 0));
         header("Location: /admin/edit?doc_id=$docId&lang=$targetLang&msg=restored");
         exit;
     }
@@ -210,7 +220,12 @@ if ($pendingPublishConfirm) {
     $displayStatus = 'published';
 }
 
-$isOutdated = ($targetLang !== $sourceLang && !empty($targetTrans['source_hash']) && $targetTrans['source_hash'] !== $currentSourceHash);
+// "Veraltet" bezieht sich immer auf die Hauptsprache, egal welche Sprache gerade zum Vergleich offen ist.
+$primaryLang = $doc['primary_lang'] ?: 'de';
+$isOutdated = $targetLang !== $primaryLang
+    && !empty($targetTrans['source_hash'])
+    && isset($allTranslations[$primaryLang])
+    && $targetTrans['source_hash'] !== md5($allTranslations[$primaryLang]['content']);
 $showRef = count($activeLangs) > 1 && ($_GET['showRef'] ?? '0') === '1';
 
 $stmtVersions = $db->prepare("SELECT * FROM translation_versions WHERE document_id = ? AND lang = ? ORDER BY created_at DESC LIMIT 50");
@@ -264,13 +279,12 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
         .btn-deepl { background: transparent; color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 6px 10px; font-size: 11.5px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
         .btn-deepl:hover { border-color: var(--accent); color: var(--accent); }
         .btn-diff { background: var(--border-soft); color: var(--text-muted); border: none; padding: 6px 12px; border-radius: var(--radius-sm); font-size: 12px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+        .btn-diff.active { background: var(--text); color: var(--bg); }
         .beta-badge { display: inline-block; background: var(--amber-bg); color: var(--amber); font-size: 10px; font-weight: 800; letter-spacing: 0.04em; padding: 2px 6px; border-radius: 999px; vertical-align: middle; }
 
         .warning-strip { background: var(--amber-bg); color: var(--amber); padding: 10px 28px; font-size: 12.5px; border-bottom: 1px solid var(--amber); display: flex; align-items: center; gap: 8px; }
         .scheduled-strip { background: var(--accent-bg); color: var(--text); border-bottom: 1px solid var(--border-strong); padding: 10px 28px; font-size: 12.5px; display: flex; align-items: center; gap: 8px; }
 
-        ins.diff-ins { background: var(--green-bg); color: var(--green); text-decoration: none; padding: 0.1rem 0.2rem; border-radius: var(--radius-sm); }
-        del.diff-del { background: var(--red-bg); color: var(--red); text-decoration: line-through; padding: 0.1rem 0.2rem; border-radius: var(--radius-sm); }
 
         .ref-select { padding: 4px 8px; border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--card); font-size: 12px; font-weight: 700; }
         .schedule-box { background: var(--accent-bg); border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 12px; margin-top: 14px; display: none; }
@@ -282,6 +296,7 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
         .lang-tab-add { border: 1px dashed var(--border-strong); background: transparent; border-radius: var(--radius); padding: 8px 14px; font-size: 12.5px; font-weight: 600; cursor: pointer; color: var(--text-faint); text-decoration: none; }
         .compare-toggle { margin-left: auto; display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text-muted); font-weight: 500; cursor: pointer; white-space: nowrap; }
     </style>
+    <?= changes_css() ?>
 </head>
 <body>
     <div class="pg-topbar">
@@ -311,23 +326,22 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
         <?php if ($pendingChange): ?>
             <div class="warning-strip" style="border-radius:var(--radius);flex-wrap:wrap">
                 <?= svg_icon('warning', '', 16) ?>
-                <span><?= htmlspecialchars(t('editor.pending_notice', ['by' => $pendingChange['proposed_by'], 'date' => date('d.m.Y H:i', strtotime($pendingChange['created_at']))])) ?>
+                <span><?= htmlspecialchars(t('editor.pending_notice', ['by' => $pendingChange['proposed_by'], 'date' => local_datetime($pendingChange['created_at'])])) ?>
                 <?php if ($hasScheduled): ?> <strong><?= t('editor.pending_scheduled') ?></strong><?php endif; ?>
                 <?php if ($pendingIsStale): ?> <strong><?= t('editor.pending_stale') ?></strong><?php endif; ?>
                 <?php if ($pendingApproveUnfilled): ?> <strong><?= htmlspecialchars(t('editor.unfilled_placeholders_warning', ['tokens' => implode(', ', $pendingApproveUnfilled)])) ?></strong><?php endif; ?></span>
                 <form method="post" style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">
                     <?= csrf_field() ?>
+                    <input type="hidden" name="proposal_hash" value="<?= translation_state_hash($pendingChange) ?>">
                     <?php if ($pendingApproveUnfilled): ?><input type="hidden" name="confirm_unfilled" value="1"><?php endif; ?>
-                    <button type="submit" name="action" value="approve_pending" style="font-weight:700;white-space:nowrap;cursor:pointer"><?= t('editor.pending_approve') ?></button>
-                    <button type="submit" name="action" value="discard_pending" style="white-space:nowrap;cursor:pointer" onclick="return confirm('<?= htmlspecialchars(t('editor.pending_discard_confirm'), ENT_QUOTES) ?>')"><?= t('editor.pending_discard') ?></button>
+                    <button type="submit" name="action" value="approve_pending" class="pg-btn" style="padding:7px 13px;font-size:12.5px;white-space:nowrap"><?= t('editor.pending_approve') ?></button>
+                    <button type="submit" name="action" value="discard_pending" class="pg-btn-secondary" style="padding:7px 13px;font-size:12.5px;white-space:nowrap" onclick="return confirm('<?= htmlspecialchars(t('editor.pending_discard_confirm'), ENT_QUOTES) ?>')"><?= t('editor.pending_discard') ?></button>
                 </form>
-                <details style="flex-basis:100%;margin-top:8px">
-                    <summary style="cursor:pointer"><?= t('editor.pending_show') ?></summary>
-                    <div style="max-height:360px;overflow:auto;background:var(--surface,#fff);color:inherit;padding:12px;border-radius:8px;margin-top:8px">
-                        <strong><?= htmlspecialchars($pendingChange['title']) ?></strong>
-                        <?= sanitize_legal_html((string)$pendingChange['content']) ?>
-                    </div>
-                </details>
+                <?php $pendingDiff = legal_text_diff((string)($allTranslations[$targetLang]['content'] ?? ''), (string)$pendingChange['content']); ?>
+                <div style="flex-basis:100%;color:var(--text);font-size:13px">
+                    <?php if ((string)$pendingChange['change_note'] !== ''): ?><strong><?= htmlspecialchars(t('changes.note_label')) ?></strong> <?= htmlspecialchars($pendingChange['change_note']) ?><br><?php endif; ?>
+                    <?= diff_summary_html($pendingDiff) ?> &middot; <a href="/admin/change?pending=<?= (int)$pendingChange['id'] ?>" style="font-weight:700"><?= htmlspecialchars(t('changes.view_button')) ?></a>
+                </div>
             </div>
         <?php endif; ?>
 
@@ -387,7 +401,7 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
 
                 <label><?= htmlspecialchars(t('editor.reference_content_label')) ?></label>
                 <div class="source-box" id="sourceContentBox"><?= sanitize_legal_html($sourceTrans['content'] ?? '') ?></div>
-                <div class="diff-box" id="diffViewerBox"></div>
+                <div class="diff-box" id="diffViewerBox"><?= legal_text_diff((string)(($sourceTrans['previous_content'] ?? '') ?: $sourceTrans['content']), (string)$sourceTrans['content'])['html'] ?></div>
 
                 <div class="stat-footer">
                     <span id="sourceWordCount">0 <?= htmlspecialchars(t('editor.js.words_label')) ?></span>
@@ -400,7 +414,6 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
 
             <input type="hidden" id="sourceTitle" value="<?= htmlspecialchars($sourceTrans['title']) ?>">
             <textarea id="sourceRaw" style="display:none;"><?= htmlspecialchars($sourceTrans['content']) ?></textarea>
-            <textarea id="previousSourceRaw" style="display:none;"><?= htmlspecialchars($sourceTrans['previous_content'] ?: $sourceTrans['content']) ?></textarea>
 
             <div class="pane">
                 <form id="editForm" method="post" action="/admin/edit?doc_id=<?= $docId ?>&lang=<?= $targetLang ?>&ref_lang=<?= $sourceLang ?>" onsubmit="prepareSubmit()">
@@ -493,7 +506,6 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
 
     <div class="pg-footer-note"><?= htmlspecialchars(t('admin.common.footer_disclaimer')) ?></div>
 
-    <textarea id="currentTargetRaw" style="display:none;"><?= htmlspecialchars($targetTrans['content'] ?? '') ?></textarea>
 
     <!-- Modal: Versionsverlauf -->
     <div id="versionsModal" class="pg-modal-backdrop" onclick="if(event.target === this) closeVersionsModal()">
@@ -509,11 +521,11 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
                     <div style="border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px">
                         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
                             <div>
-                                <div style="font-size:13px;font-weight:600"><?= t('editor.version_date_user', ['date' => date('d.m.Y H:i', strtotime($v['created_at']))]) ?> <span style="color:var(--text-muted);font-weight:500"><?= htmlspecialchars($v['user_name']) ?></span></div>
+                                <div style="font-size:13px;font-weight:600"><?= t('editor.version_date_user', ['date' => local_datetime($v['created_at'])]) ?> <span style="color:var(--text-muted);font-weight:500"><?= htmlspecialchars($v['user_name']) ?></span></div>
                                 <?php if (!empty($v['change_note'])): ?><div style="font-size:12px;color:var(--text-faint);margin-top:2px"><?= htmlspecialchars($v['change_note']) ?></div><?php endif; ?>
                             </div>
                             <div style="display:flex;gap:6px;flex-shrink:0">
-                                <button type="button" class="pg-btn-secondary" style="padding:5px 10px;font-size:11.5px" onclick="toggleVersionDiff(<?= $v['id'] ?>)"><?= htmlspecialchars(t('editor.diff_button')) ?></button>
+                                <a class="pg-btn-secondary" style="padding:5px 10px;font-size:11.5px" href="/admin/change?version=<?= (int)$v['id'] ?>"><?= htmlspecialchars(t('changes.view_button')) ?></a>
                                 <form method="post" onsubmit="return confirm('<?= htmlspecialchars(t('editor.confirm_restore'), ENT_QUOTES) ?>');" style="margin:0">
                                     <?= csrf_field() ?>
                                     <input type="hidden" name="action" value="restore_version">
@@ -522,8 +534,6 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
                                 </form>
                             </div>
                         </div>
-                        <div id="version_diff_<?= $v['id'] ?>" style="display:none;margin-top:10px;padding:12px;border-top:1px solid var(--border-soft);font-size:13px;line-height:1.6;max-height:260px;overflow-y:auto"></div>
-                        <textarea id="version_raw_<?= $v['id'] ?>" style="display:none;"><?= htmlspecialchars($v['content']) ?></textarea>
                     </div>
                 <?php endforeach; ?>
             </div>
@@ -583,8 +593,8 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
         let isCodeMode = false;
         let isDiffActive = false;
         let formDirty = false;
-        const currentSourceLang = "<?= $sourceLang ?>";
-        const currentTargetLang = "<?= $targetLang ?>";
+        const currentSourceLang = <?= json_encode($sourceLang) ?>;
+        const currentTargetLang = <?= json_encode($targetLang) ?>;
         const CSRF_TOKEN = <?= json_encode(csrf_token()) ?>;
         const i18n = {
             urlPrompt: <?= json_encode(t('editor.js.url_prompt')) ?>,
@@ -592,7 +602,6 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
             htmlCodeLabel: <?= json_encode(t('editor.toolbar.html_code_label')) ?>,
             wordsLabel: <?= json_encode(t('editor.js.words_label')) ?>,
             charsLabel: <?= json_encode(t('editor.js.chars_label')) ?>,
-            noChanges: <?= json_encode(t('editor.js.no_changes')) ?>,
             translating: <?= json_encode(t('editor.js.translating')) ?>,
             deeplError: <?= json_encode(t('editor.js.deepl_error')) ?>,
             networkErrorPrefix: <?= json_encode(t('editor.js.network_error_prefix')) ?>,
@@ -628,7 +637,8 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
                     const d = new Date();
                     d.setDate(d.getDate() + 1);
                     d.setHours(0, 0, 0, 0);
-                    schedInput.value = d.toISOString().slice(0, 16);
+                    const pad = (n) => String(n).padStart(2, '0');
+                    schedInput.value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T00:00`;
                 }
             } else {
                 box.style.display = 'none';
@@ -638,8 +648,8 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
         document.addEventListener('keydown', function(e) {
             if ((e.metaKey || e.ctrlKey) && e.key === 's') {
                 e.preventDefault();
-                prepareSubmit();
-                document.getElementById('editForm').submit();
+                // requestSubmit prueft Pflichtfelder wie ein Klick auf "Speichern"
+                document.getElementById('editForm').requestSubmit();
             }
         });
 
@@ -706,18 +716,6 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
             document.getElementById('versionsModal').style.display = 'none';
         }
 
-        function toggleVersionDiff(id) {
-            const box = document.getElementById('version_diff_' + id);
-            if (box.style.display === 'block') {
-                box.style.display = 'none';
-                return;
-            }
-            const versionText = document.getElementById('version_raw_' + id).value;
-            const currentText = document.getElementById('currentTargetRaw').value;
-            box.innerHTML = computeSimpleDiff(versionText, currentText);
-            box.style.display = 'block';
-        }
-
         function prepareSubmit() {
             const visual = document.getElementById('visualEditor');
             const code = document.getElementById('rawCodeEditor');
@@ -736,12 +734,12 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
             const srcBox = document.getElementById('sourceContentBox');
             if (srcBox) {
                 const srcText = srcBox.innerText.trim();
-                const srcWords = srcText ? srcText.split(/\\s+/).length : 0;
+                const srcWords = srcText ? srcText.split(/\s+/).length : 0;
                 document.getElementById('sourceWordCount').innerText = `${srcWords} ${i18n.wordsLabel}`;
             }
 
             const targetText = isCodeMode ? document.getElementById('rawCodeEditor').value : document.getElementById('visualEditor').innerText;
-            const targetWords = targetText.trim() ? targetText.trim().split(/\\s+/).length : 0;
+            const targetWords = targetText.trim() ? targetText.trim().split(/\s+/).length : 0;
             const targetChars = targetText.length;
             document.getElementById('targetWordCount').innerText = `${targetWords} ${i18n.wordsLabel} • ${targetChars} ${i18n.charsLabel}`;
         }
@@ -772,45 +770,14 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
             isDiffActive = !isDiffActive;
 
             if (isDiffActive) {
-                const oldText = document.getElementById('previousSourceRaw').value;
-                const currentText = document.getElementById('sourceRaw').value;
-                diffBox.innerHTML = computeSimpleDiff(oldText, currentText);
                 normalBox.style.display = 'none';
                 diffBox.style.display = 'block';
-                btn.style.background = '#0f172a';
-                btn.style.color = '#fff';
+                btn.classList.add('active');
             } else {
                 diffBox.style.display = 'none';
                 normalBox.style.display = 'block';
-                btn.style.background = '#f1f5f9';
-                btn.style.color = '#475569';
+                btn.classList.remove('active');
             }
-        }
-
-        function computeSimpleDiff(oldStr, newStr) {
-            if (oldStr === newStr) {
-                return `<div style="color:#64748b; font-style:italic; padding:1rem 0;">${i18n.noChanges}</div>` + newStr;
-            }
-            const oldWords = oldStr.split(/(\\s+|<[^>]+>)/).filter(Boolean);
-            const newWords = newStr.split(/(\\s+|<[^>]+>)/).filter(Boolean);
-            let out = '';
-            let i = 0, j = 0;
-            while (i < oldWords.length || j < newWords.length) {
-                if (i < oldWords.length && j < newWords.length && oldWords[i] === newWords[j]) {
-                    out += newWords[j];
-                    i++; j++;
-                } else if (j < newWords.length && !oldWords.includes(newWords[j])) {
-                    out += `<ins class="diff-ins">${newWords[j]}</ins>`;
-                    j++;
-                } else if (i < oldWords.length) {
-                    out += `<del class="diff-del">${oldWords[i]}</del>`;
-                    i++;
-                } else {
-                    out += newWords[j];
-                    j++;
-                }
-            }
-            return out;
         }
 
         async function translateWithDeepL() {

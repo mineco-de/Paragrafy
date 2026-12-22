@@ -8,6 +8,41 @@ Versioning follows **CalVer** (`YEAR.MONTH.BUILD`) instead of SemVer:
 `1` at the start of every month. Changes before `2026.9.1` were not captured
 retroactively — see the git history for those.
 
+## [2026.12.2] - 2026-12-22
+
+### Added
+- Dashboard: notice when texts were changed or proposed by an AI agent (MCP), a "Recent changes" card,
+  and a change view (`/admin/change`) that shows word by word what was added and removed. Agents are
+  marked with a badge in the notices and the audit log. Texts scheduled by an agent are listed until they
+  go live and keep the agent as author.
+- An approval only applies to the proposal that was shown; if the agent replaced it in the meantime, the
+  new version is shown first.
+- "Visit website" link on the overview and on every legal text. The address is derived from the
+  domain (`legal.example.com` -> `example.com`) and can be set per project (`website_url`, `-` hides it).
+- Canonical and `hreflang` tags, and a collapsible table of contents on small screens.
+- "Mark as reviewed" for texts whose review is due without any change to the text.
+- The admin area is usable on phones.
+
+### Changed
+- Dashboard: the name of a legal text now opens the editor.
+- "Powered by Paragrafy" in the footer is a link; the second mention below the table of contents is gone.
+- Public pages no longer start a session, so visitors do not get a cookie.
+- Times in the admin area are shown in the server's time zone instead of UTC.
+
+### Fixed
+- The language switcher on the overview linked to `?locale=xx`, which had no effect on `/xx/` pages.
+  The redirect to the visitor's language now happens in the browser, so shared caches cannot serve
+  it to visitors with another language.
+- Editor: "Show differences" and the word count work again.
+- Invalid or duplicate domains, languages and text types show a message instead of a server error.
+- Deleting a project asks for confirmation again.
+- Scheduled publications, discarded proposals and approvals of agent proposals are recorded in the
+  audit log.
+- Headings containing markup no longer break the table of contents.
+
+### Security
+- Editor: the `lang` and `ref_lang` parameters were written into a script unescaped (XSS).
+
 ## [2026.12.1] - 2026-12-21
 
 ### Fixed
