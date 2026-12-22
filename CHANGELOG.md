@@ -8,6 +8,24 @@ Versioning follows **CalVer** (`YEAR.MONTH.BUILD`) instead of SemVer:
 `1` at the start of every month. Changes before `2026.9.1` were not captured
 retroactively — see the git history for those.
 
+## [2026.12.4] - 2026-12-22
+
+### Added
+- The editor warns instead of overwriting when someone else, or an AI agent, saved the same text meanwhile.
+- Unsaved edits are kept in the browser. An open editor keeps the session alive, and if it expired anyway
+  the text stays on screen until you have logged in again.
+- Texts with a scheduled version: switch between the scheduled and the current text, discard the schedule.
+- Cookie banner can be reopened to withdraw consent: link to `#cookie-settings` or `paragrafyConsent.open()`.
+
+### Changed
+- Saving keeps you in the editor.
+- Both cookie banner buttons look the same, declining is as easy as accepting.
+- CSV exports of the audit and consent log contain every entry and use local time.
+
+### Fixed
+- Saving, restoring or approving the current text no longer deletes a scheduled version.
+- Two texts of a project can no longer share an address, and an empty text can no longer be published.
+
 ## [2026.12.3] - 2026-12-22
 
 ### Added

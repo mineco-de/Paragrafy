@@ -334,45 +334,28 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_markdown') {
 // 2b. Änderungsprotokoll als CSV herunterladen
 if (isset($_GET['action']) && $_GET['action'] === 'export_audit_csv') {
     if (current_user_is_primary_admin()) {
-        $stmt = $db->prepare("SELECT * FROM audit_log WHERE project_id = ? OR project_id IS NULL ORDER BY created_at DESC LIMIT 1000");
+        $stmt = $db->prepare("SELECT * FROM audit_log WHERE project_id = ? OR project_id IS NULL ORDER BY created_at DESC, id DESC");
     } else {
-        $stmt = $db->prepare("SELECT * FROM audit_log WHERE project_id = ? ORDER BY created_at DESC LIMIT 1000");
+        $stmt = $db->prepare("SELECT * FROM audit_log WHERE project_id = ? ORDER BY created_at DESC, id DESC");
     }
     $stmt->execute([$projectId]);
-    $entries = $stmt->fetchAll();
-
-    header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename="' . preg_replace('/[^a-zA-Z0-9]+/', '_', $project['name']) . '_protokoll.csv"');
-    $out = fopen('php://output', 'w');
-    fputs($out, "\xEF\xBB\xBF");
-    fputcsv($out, [t('admin.audit.col_time'), t('admin.audit.col_user'), t('admin.audit.col_action'), t('admin.audit.col_project')]);
-    foreach ($entries as $e) {
-        fputcsv($out, [csv_safe($e['created_at']), csv_safe($e['user_name']), csv_safe($e['action']), csv_safe($e['project_name'])]);
-    }
-    fclose($out);
-    exit;
+    send_csv(preg_replace('/[^a-zA-Z0-9]+/', '_', $project['name']) . '_protokoll.csv', [t('admin.audit.col_time'), t('admin.audit.col_user'), t('admin.audit.col_action'), t('admin.audit.col_project')], $stmt, static fn (array $e): array => [
+        local_datetime($e['created_at'], 'd.m.Y H:i:s'), csv_safe($e['user_name']), csv_safe($e['action']), csv_safe($e['project_name'])
+    ]);
 }
 
 // 2c. Consent-Nachweise als CSV herunterladen (DSGVO-Prüfbericht)
 if (isset($_GET['action']) && $_GET['action'] === 'export_consent_log_csv') {
-    $stmt = $db->prepare("SELECT * FROM consent_logs WHERE project_id = ? ORDER BY created_at DESC LIMIT 5000");
+    $stmt = $db->prepare("SELECT * FROM consent_logs WHERE project_id = ? ORDER BY created_at DESC, id DESC");
     $stmt->execute([$projectId]);
-    $entries = $stmt->fetchAll();
-
-    header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename="' . preg_replace('/[^a-zA-Z0-9]+/', '_', $project['name']) . '_consent_nachweise.csv"');
-    $out = fopen('php://output', 'w');
-    fputs($out, "\xEF\xBB\xBF");
-    fputcsv($out, [
+    send_csv(preg_replace('/[^a-zA-Z0-9]+/', '_', $project['name']) . '_consent_nachweise.csv', [
         t('admin.consent_log.col_time'), t('admin.consent_log.col_consent_id'), t('admin.consent_log.col_action'),
         t('admin.consent_log.col_lang'), t('admin.consent_log.col_ip'), t('admin.consent_log.col_text_hash'), t('admin.consent_log.col_useragent')
+    ], $stmt, static fn (array $e): array => [
+        local_datetime($e['created_at'], 'd.m.Y H:i:s'), csv_safe($e['consent_id']),
+        $e['action'] === 'accepted' ? t('admin.consent_log.action_accepted') : t('admin.consent_log.action_declined'),
+        csv_safe($e['lang']), csv_safe($e['ip_anonymized']), csv_safe($e['banner_text_hash']), csv_safe($e['user_agent'])
     ]);
-    foreach ($entries as $e) {
-        $actionLabel = $e['action'] === 'accepted' ? t('admin.consent_log.action_accepted') : t('admin.consent_log.action_declined');
-        fputcsv($out, [csv_safe($e['created_at']), csv_safe($e['consent_id']), $actionLabel, csv_safe($e['lang']), csv_safe($e['ip_anonymized']), csv_safe($e['banner_text_hash']), csv_safe($e['user_agent'])]);
-    }
-    fclose($out);
-    exit;
 }
 
 // 3. Webhook Test Trigger mit detailliertem Protokoll
@@ -2237,6 +2220,9 @@ function render_settings_view(PDO $db, array $project, array $projects): void {
                                 <textarea name="cookie_banner_text[<?= htmlspecialchars($code) ?>]" rows="2" style="width:100%;margin-bottom:10px" placeholder="<?= htmlspecialchars(t('public.consent.default_text')) ?>"><?= htmlspecialchars($bannerMap[$code] ?? '') ?></textarea>
                             <?php endforeach; ?>
 
+                            <p class="pg-hint" style="margin-top:14px"><?= htmlspecialchars(t('admin.settings.cookie.reopen_hint')) ?></p>
+                            <code style="display:block;margin-top:6px;font-size:12px;overflow-wrap:anywhere"><?= htmlspecialchars('<a href="#cookie-settings">' . t('admin.settings.cookie.reopen_link') . '</a>') ?></code>
+
                             <div style="margin-top:16px">
                                 <button type="submit" class="pg-btn"><?= svg_icon('disk', '', 16) ?> <?= htmlspecialchars(t('admin.settings.project.save_button')) ?></button>
                             </div>
@@ -3076,6 +3062,22 @@ function render_users_view(PDO $db, array $project, array $projects): void {
  * Eine Seite einer Protokoll-Tabelle. $from ist der feste SQL-Teil ab FROM (inkl. WHERE), Werte nur ueber $params.
  * @return array{rows: array, total: int, page: int, pages: int, from: int}
  */
+function send_csv(string $filename, array $head, PDOStatement $rows, callable $map): never {
+    // Erst alles einsammeln, dann senden: ein langsamer Download soll die Datenbank nicht blockieren.
+    $csv = fopen('php://temp', 'w+');
+    fputs($csv, "\xEF\xBB\xBF");
+    fputcsv($csv, $head, ',', '"', '\\');
+    while ($row = $rows->fetch(PDO::FETCH_ASSOC)) {
+        fputcsv($csv, $map($row), ',', '"', '\\');
+    }
+    $rows->closeCursor();
+    rewind($csv);
+    header('Content-Type: text/csv; charset=utf-8');
+    header('Content-Disposition: attachment; filename="' . $filename . '"');
+    fpassthru($csv);
+    exit;
+}
+
 function paged_rows(PDO $db, string $from, array $params, string $orderBy, int $perPage = 25): array {
     $count = $db->prepare("SELECT COUNT(*) $from");
     $count->execute($params);

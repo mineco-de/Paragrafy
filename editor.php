@@ -31,6 +31,14 @@ if (!user_can_access_project($db, (int)$doc['project_id'])) {
 
 require_csrf();
 
+// Lebenszeichen des geoeffneten Editors: haelt die Sitzung wach und liefert das gueltige Formular-Token.
+if (isset($_GET['ping'])) {
+    header('Content-Type: application/json');
+    header('Cache-Control: no-store');
+    echo json_encode(['csrf' => csrf_token()]);
+    exit;
+}
+
 $stmtAll = $db->prepare("SELECT lang, title, content, previous_content, updated_at, scheduled_at FROM translations WHERE document_id = ?");
 $stmtAll->execute([$docId]);
 $allTranslations = [];
@@ -131,30 +139,79 @@ if (isset($_POST['action']) && $_POST['action'] === 'ai_import_apply_fields') {
     exit;
 }
 
+// Zieltext laden
+$stmt = $db->prepare("SELECT * FROM translations WHERE document_id = ? AND lang = ?");
+$stmt->execute([$docId, $targetLang]);
+$targetTrans = $stmt->fetch() ?: [
+    'title' => $doc['type_title'],
+    'slug' => default_slug_for_lang($doc['default_slug'], $targetLang),
+    'content' => '',
+    'previous_content' => '',
+    'change_note' => '',
+    'status' => 'published',
+    'scheduled_at' => null,
+    'scheduled_title' => '',
+    'scheduled_slug' => '',
+    'scheduled_content' => '',
+    'scheduled_note' => ''
+];
+$hasScheduled = !empty($targetTrans['scheduled_at']);
+// Gibt es eine geplante Fassung, zeigt der Editor sie zuerst; ?version=live oeffnet den Text, der gerade online ist.
+$editLive = $hasScheduled && ($_GET['version'] ?? '') === 'live';
+$showScheduled = $hasScheduled && !$editLive;
+$stateHash = md5(translation_state_hash($targetTrans) . json_encode([
+    $targetTrans['scheduled_at'], $targetTrans['scheduled_title'], $targetTrans['scheduled_slug'], $targetTrans['scheduled_content'],
+]));
+$editorUrl = "/admin/edit?doc_id=$docId&lang=$targetLang";
+
 // Speichern
+$saveError = null;
 $pendingPublishConfirm = false;
 $pendingUnfilledTokens = [];
 $pendingSaveInput = [];
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $_POST['action'] ?? '';
     if ($action === 'save_translation') {
-        $result = save_translation_for_document($db, $doc, $targetLang, [
-            'title' => $_POST['title'] ?? '',
-            'slug' => $_POST['slug'] ?? '',
-            'content' => $_POST['content'] ?? '',
-            'status' => $_POST['status'] ?? 'published',
-            'change_note' => $_POST['change_note'] ?? '',
-            'scheduled_at' => !empty($_POST['scheduled_at']) ? str_replace('T', ' ', trim($_POST['scheduled_at'])) . ':00' : null,
+        $scheduledTs = !empty($_POST['scheduled_at']) ? strtotime((string)$_POST['scheduled_at']) : false;
+        $input = [
+            'title' => trim((string)($_POST['title'] ?? '')),
+            'slug' => trim((string)($_POST['slug'] ?? '')),
+            'content' => (string)($_POST['content'] ?? ''),
+            'status' => (string)($_POST['status'] ?? 'published'),
+            'change_note' => trim((string)($_POST['change_note'] ?? '')),
+            'scheduled_at' => $scheduledTs ? date('Y-m-d H:i:00', $scheduledTs) : null,
             'confirm_unfilled' => ($_POST['confirm_unfilled'] ?? '') === '1',
-        ]);
-        $pendingPublishConfirm = $result['needs_confirmation'];
-        $pendingUnfilledTokens = $result['unfilled'];
-        $pendingSaveInput = $result;
-
-        if (!$pendingPublishConfirm) {
-            header("Location: /admin?project_id=" . ((int)$doc['project_id']) . "&msg=saved");
+            // Wer die geplante Fassung bearbeitet und sofort veroeffentlicht, will sie nicht noch einmal live gehen sehen.
+            'cancel_scheduled' => $showScheduled,
+        ];
+        if (!hash_equals($stateHash, (string)($_POST['state_hash'] ?? ''))) {
+            // Jemand anderes (oder ein Agent) hat inzwischen gespeichert: nichts ueberschreiben, Eingabe behalten.
+            $stmtLast = $db->prepare("SELECT user_name, created_at FROM translation_versions WHERE document_id = ? AND lang = ? ORDER BY id DESC LIMIT 1");
+            $stmtLast->execute([$docId, $targetLang]);
+            $last = $stmtLast->fetch() ?: ['user_name' => '–', 'created_at' => null];
+            $result = ['saved' => false, 'error' => t('editor.error.conflict', ['user' => $last['user_name'], 'date' => local_datetime($last['created_at'])])];
+        } elseif ($input['status'] === 'scheduled' && $input['scheduled_at'] === null) {
+            $result = ['saved' => false, 'error' => t('editor.error.schedule_date')];
+        } else {
+            $result = save_translation_for_document($db, $doc, $targetLang, $input);
+        }
+        if ($result['saved']) {
+            header("Location: $editorUrl&ref_lang=$sourceLang&msg=saved_" . $result['status'] . ($editLive ? '&version=live' : ''));
             exit;
         }
+        $saveError = $result['error'] ?? null;
+        $pendingPublishConfirm = !empty($result['needs_confirmation']);
+        $pendingUnfilledTokens = $result['unfilled'] ?? [];
+        $pendingSaveInput = ['content' => sanitize_legal_html($input['content'])] + $input;
+    }
+
+    if ($action === 'discard_scheduled') {
+        if ($hasScheduled) {
+            clear_scheduled_change($db, $docId, $targetLang);
+            log_audit((int)$doc['project_id'], $doc['project_name'], t('editor.audit.schedule_discarded', ['title' => $targetTrans['title'], 'lang' => strtoupper($targetLang)]), null, ['document_id' => $docId, 'lang' => $targetLang]);
+        }
+        header("Location: $editorUrl&msg=schedule_discarded");
+        exit;
     }
 
     if ($action === 'approve_pending' || $action === 'discard_pending') {
@@ -176,6 +233,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
         $pendingApproveUnfilled = $approveResult['unfilled'] ?? [];
+        $saveError = $approveResult['error'] ?? null;
     }
 
     if ($action === 'restore_version') {
@@ -185,39 +243,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// Zieltext laden
-$stmt = $db->prepare("SELECT * FROM translations WHERE document_id = ? AND lang = ?");
-$stmt->execute([$docId, $targetLang]);
-$targetTrans = $stmt->fetch() ?: [
-    'title' => $doc['type_title'],
-    'slug' => default_slug_for_lang($doc['default_slug'], $targetLang),
-    'content' => '',
-    'previous_content' => '',
-    'change_note' => '',
-    'status' => 'published',
-    'scheduled_at' => null,
-    'scheduled_title' => '',
-    'scheduled_slug' => '',
-    'scheduled_content' => '',
-    'scheduled_note' => ''
-];
-
 $pendingChange = get_pending_change($db, $docId, $targetLang);
 $pendingIsStale = $pendingChange && $pendingChange['base_hash'] !== translation_state_hash($targetTrans);
 $pendingApproveUnfilled = $pendingApproveUnfilled ?? [];
-$hasScheduled = !empty($targetTrans['scheduled_at']);
-$displayContent = $hasScheduled && !empty($targetTrans['scheduled_content']) ? $targetTrans['scheduled_content'] : $targetTrans['content'];
-$displayTitle = $hasScheduled && !empty($targetTrans['scheduled_title']) ? $targetTrans['scheduled_title'] : $targetTrans['title'];
-$displaySlug = $hasScheduled && !empty($targetTrans['scheduled_slug']) ? $targetTrans['scheduled_slug'] : $targetTrans['slug'];
-$displayNote = $hasScheduled && !empty($targetTrans['scheduled_note']) ? $targetTrans['scheduled_note'] : $targetTrans['change_note'];
-
-$displayStatus = $hasScheduled ? 'scheduled' : $targetTrans['status'];
-if ($pendingPublishConfirm) {
+$displayContent = $showScheduled && !empty($targetTrans['scheduled_content']) ? $targetTrans['scheduled_content'] : $targetTrans['content'];
+$displayTitle = $showScheduled && !empty($targetTrans['scheduled_title']) ? $targetTrans['scheduled_title'] : $targetTrans['title'];
+$displaySlug = $showScheduled && !empty($targetTrans['scheduled_slug']) ? $targetTrans['scheduled_slug'] : $targetTrans['slug'];
+$displayNote = $showScheduled && !empty($targetTrans['scheduled_note']) ? $targetTrans['scheduled_note'] : $targetTrans['change_note'];
+$displayStatus = $showScheduled ? 'scheduled' : $targetTrans['status'];
+$displaySchedule = $showScheduled ? $targetTrans['scheduled_at'] : null;
+if ($pendingSaveInput) {
     $displayContent = $pendingSaveInput['content'];
     $displayTitle = $pendingSaveInput['title'];
     $displaySlug = $pendingSaveInput['slug'];
     $displayNote = $pendingSaveInput['change_note'];
-    $displayStatus = 'published';
+    $displayStatus = $pendingSaveInput['status'];
+    $displaySchedule = $pendingSaveInput['scheduled_at'];
 }
 
 // "Veraltet" bezieht sich immer auf die Hauptsprache, egal welche Sprache gerade zum Vergleich offen ist.
@@ -282,8 +323,10 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
         .btn-diff.active { background: var(--text); color: var(--bg); }
         .beta-badge { display: inline-block; background: var(--amber-bg); color: var(--amber); font-size: 10px; font-weight: 800; letter-spacing: 0.04em; padding: 2px 6px; border-radius: 999px; vertical-align: middle; }
 
-        .warning-strip { background: var(--amber-bg); color: var(--amber); padding: 10px 28px; font-size: 12.5px; border-bottom: 1px solid var(--amber); display: flex; align-items: center; gap: 8px; }
-        .scheduled-strip { background: var(--accent-bg); color: var(--text); border-bottom: 1px solid var(--border-strong); padding: 10px 28px; font-size: 12.5px; display: flex; align-items: center; gap: 8px; }
+        .warning-strip { flex-wrap: wrap; background: var(--amber-bg); color: var(--amber); padding: 10px 28px; font-size: 12.5px; border-bottom: 1px solid var(--amber); display: flex; align-items: center; gap: 8px; }
+        @media (max-width: 700px) { .scheduled-strip > span, .warning-strip > span { flex: 1 1 calc(100% - 32px); } }
+        .strip-btn { font: inherit; font-weight: 700; white-space: nowrap; background: none; border: 1px solid currentColor; border-radius: 8px; padding: 5px 12px; color: inherit; cursor: pointer; }
+        .scheduled-strip { flex-wrap: wrap; background: var(--accent-bg); color: var(--text); border-bottom: 1px solid var(--border-strong); padding: 10px 28px; font-size: 12.5px; display: flex; align-items: center; gap: 8px; }
 
 
         .ref-select { padding: 4px 8px; border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--card); font-size: 12px; font-weight: 700; }
@@ -304,7 +347,7 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
         <a href="/admin?project_id=<?= $doc['project_id'] ?>" style="margin-left:auto;font-size:13px;font-weight:600"><?= t('editor.back_to_dashboard') ?></a>
     </div>
 
-    <?php if (in_array(($_GET['msg'] ?? ''), ['restored', 'pending_approved', 'pending_discarded'], true)): ?>
+    <?php if (!$saveError && !$pendingPublishConfirm && in_array(($_GET['msg'] ?? ''), ['restored', 'pending_approved', 'pending_discarded', 'saved_published', 'saved_draft', 'saved_scheduled', 'schedule_discarded'], true)): ?>
     <div style="max-width:1440px;margin:24px auto 0;padding:0 28px">
         <div class="scheduled-strip" style="border-radius:var(--radius)">
             <?= svg_icon('check', '', 16) ?>
@@ -313,13 +356,41 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
     </div>
     <?php endif; ?>
 
-    <?php if ($hasScheduled || $isOutdated || $pendingPublishConfirm || $pendingChange): ?>
+    <div id="sessionStrip" style="display:none;max-width:1440px;margin:24px auto 0;padding:0 28px">
+        <div class="warning-strip" style="border-radius:var(--radius)">
+            <?= svg_icon('warning', '', 16) ?>
+            <span id="sessionStripText"></span>
+            <a id="sessionStripLogin" href="/admin" target="_blank" style="margin-left:auto;font-weight:700;white-space:nowrap"><?= htmlspecialchars(t('editor.session_login')) ?></a>
+        </div>
+    </div>
+    <div id="draftStrip" style="display:none;max-width:1440px;margin:24px auto 0;padding:0 28px">
+        <div class="scheduled-strip" style="border-radius:var(--radius);flex-wrap:wrap">
+            <?= svg_icon('disk', '', 16) ?>
+            <span id="draftStripText"></span>
+            <button type="button" class="strip-btn" style="margin-left:auto" onclick="restoreDraft()"><?= htmlspecialchars(t('editor.draft_restore')) ?></button>
+            <button type="button" class="strip-btn" onclick="dropDraft()"><?= htmlspecialchars(t('editor.draft_discard')) ?></button>
+        </div>
+    </div>
+
+    <?php if ($hasScheduled || $isOutdated || $pendingPublishConfirm || $pendingChange || $saveError): ?>
     <div style="max-width:1440px;margin:24px auto 0;padding:0 28px">
+        <?php if ($saveError): ?>
+            <div class="warning-strip" role="alert" style="border-radius:var(--radius)">
+                <?= svg_icon('warning', '', 16) ?>
+                <span><?= htmlspecialchars($saveError) ?></span>
+            </div>
+        <?php endif; ?>
         <?php if ($hasScheduled): ?>
             <div class="scheduled-strip" style="border-radius:var(--radius)">
                 <?= svg_icon('calendar', '', 16) ?>
-                <span><?= t('editor.scheduled_notice', ['date' => date('d.m.Y \u\m H:i', strtotime($targetTrans['scheduled_at']))]) ?></span>
+                <span><?= t($editLive ? 'editor.scheduled_notice_live' : 'editor.scheduled_notice', ['date' => date('d.m.Y, H:i', strtotime($targetTrans['scheduled_at']))]) ?></span>
                 <a href="https://<?= htmlspecialchars($doc['domain']) ?>/<?= htmlspecialchars($targetLang) ?>/<?= htmlspecialchars($targetTrans['slug']) ?>/preview" target="_blank" style="margin-left:auto;font-weight:700;white-space:nowrap"><?= t('editor.preview_link') ?></a>
+                <a href="<?= htmlspecialchars($editorUrl . ($editLive ? '' : '&version=live')) ?>" style="font-weight:700;white-space:nowrap"><?= htmlspecialchars(t($editLive ? 'editor.show_scheduled' : 'editor.show_live')) ?></a>
+                <form method="post" action="<?= htmlspecialchars($editorUrl) ?>" onsubmit="return confirm(<?= htmlspecialchars(json_encode(t('editor.schedule_discard_confirm')), ENT_QUOTES) ?>)">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="discard_scheduled">
+                    <button type="submit" class="strip-btn"><?= htmlspecialchars(t('editor.schedule_discard')) ?></button>
+                </form>
             </div>
         <?php endif; ?>
 
@@ -356,13 +427,13 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
             <div class="warning-strip" style="border-radius:var(--radius)">
                 <?= svg_icon('warning', '', 16) ?>
                 <span><?= htmlspecialchars(t('editor.unfilled_placeholders_warning', ['tokens' => implode(', ', $pendingUnfilledTokens)])) ?></span>
-                <button type="button" onclick="document.getElementById('confirmUnfilledInput').value='1'; prepareSubmit(); document.getElementById('editForm').submit();" style="margin-left:auto;font-weight:700;white-space:nowrap;background:none;border:1px solid currentColor;border-radius:var(--radius-sm);color:inherit;padding:4px 10px;cursor:pointer"><?= htmlspecialchars(t('editor.publish_anyway_button')) ?></button>
+                <button type="button" onclick="document.getElementById('confirmUnfilledInput').value='1'; document.getElementById('editForm').requestSubmit();" style="margin-left:auto;font-weight:700;white-space:nowrap;background:none;border:1px solid currentColor;border-radius:var(--radius-sm);color:inherit;padding:4px 10px;cursor:pointer"><?= htmlspecialchars(t('editor.publish_anyway_button')) ?></button>
             </div>
         <?php endif; ?>
     </div>
     <?php endif; ?>
 
-    <div class="lang-tabs-row" style="max-width:1440px;margin:<?= ($hasScheduled || $isOutdated || $pendingPublishConfirm || $pendingChange) ? '14px' : '24px' ?> auto 0;box-sizing:border-box">
+    <div class="lang-tabs-row" style="max-width:1440px;margin:<?= ($hasScheduled || $isOutdated || $pendingPublishConfirm || $pendingChange || $saveError) ? '14px' : '24px' ?> auto 0;box-sizing:border-box">
         <?php foreach ($activeLangs as $al): ?>
             <?php $alMeta = lang_meta($al); ?>
             <a href="/admin/edit?doc_id=<?= $docId ?>&lang=<?= $al ?>&showRef=<?= $showRef ? '1' : '0' ?>" class="lang-tab <?= $al === $targetLang ? 'active' : '' ?>"><?= $alMeta['flag'] ? $alMeta['flag'] . ' ' : '' ?><?= htmlspecialchars($alMeta['label']) ?></a>
@@ -416,10 +487,11 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
             <textarea id="sourceRaw" style="display:none;"><?= htmlspecialchars($sourceTrans['content']) ?></textarea>
 
             <div class="pane">
-                <form id="editForm" method="post" action="/admin/edit?doc_id=<?= $docId ?>&lang=<?= $targetLang ?>&ref_lang=<?= $sourceLang ?>" onsubmit="prepareSubmit()">
+                <form id="editForm" method="post" action="/admin/edit?doc_id=<?= $docId ?>&lang=<?= $targetLang ?>&ref_lang=<?= $sourceLang ?><?= $editLive ? '&version=live' : '' ?>">
                     <?= csrf_field() ?>
                     <input type="hidden" name="action" value="save_translation">
                     <input type="hidden" name="project_id" value="<?= $doc['project_id'] ?>">
+                    <input type="hidden" name="state_hash" value="<?= $stateHash ?>">
                     <input type="hidden" name="confirm_unfilled" id="confirmUnfilledInput" value="">
                     <textarea name="content" id="finalContentInput" style="display:none;"><?= htmlspecialchars($displayContent) ?></textarea>
 
@@ -482,16 +554,18 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
                     <input type="text" name="change_note" value="<?= htmlspecialchars($displayNote) ?>" placeholder="<?= htmlspecialchars(t('editor.change_note_placeholder')) ?>" style="width:100%">
 
                     <!-- Zeitgesteuerte Veröffentlichung Einstellungen -->
-                    <div id="scheduleBox" class="schedule-box" style="<?= $hasScheduled ? 'display:block;' : '' ?>">
+                    <div id="scheduleBox" class="schedule-box" style="<?= $displayStatus === 'scheduled' ? 'display:block;' : '' ?>">
                         <label style="margin-top:0;"><?= htmlspecialchars(t('editor.schedule_label')) ?></label>
-                        <input type="datetime-local" id="scheduledInput" name="scheduled_at" value="<?= $hasScheduled ? date('Y-m-d\TH:i', strtotime($targetTrans['scheduled_at'])) : '' ?>" style="width:100%">
+                        <input type="datetime-local" id="scheduledInput" name="scheduled_at" value="<?= $displaySchedule ? date('Y-m-d\TH:i', strtotime($displaySchedule)) : '' ?>" style="width:100%">
                         <div class="pg-hint"><?= htmlspecialchars(t('editor.schedule_hint')) ?></div>
                     </div>
 
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-top:1.5rem; flex-wrap:wrap; gap:1rem;">
                         <select id="statusSelect" name="status" style="width:auto;" onchange="handleStatusChange(this.value)">
                             <option value="published" <?= ($displayStatus === 'published') ? 'selected' : '' ?>><?= htmlspecialchars(t('editor.status_publish_now')) ?></option>
+                            <?php if (!$editLive): ?>
                             <option value="scheduled" <?= ($displayStatus === 'scheduled') ? 'selected' : '' ?>><?= htmlspecialchars(t('editor.status_schedule')) ?></option>
+                            <?php endif; ?>
                             <option value="draft" <?= ($displayStatus === 'draft') ? 'selected' : '' ?>><?= htmlspecialchars(t('editor.status_draft')) ?></option>
                         </select>
                         <div style="display:flex;align-items:center;gap:12px">
@@ -595,7 +669,7 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
         let formDirty = false;
         const currentSourceLang = <?= json_encode($sourceLang) ?>;
         const currentTargetLang = <?= json_encode($targetLang) ?>;
-        const CSRF_TOKEN = <?= json_encode(csrf_token()) ?>;
+        let CSRF_TOKEN = <?= json_encode(csrf_token()) ?>;
         const i18n = {
             urlPrompt: <?= json_encode(t('editor.js.url_prompt')) ?>,
             visualEditorLabel: <?= json_encode(t('editor.toolbar.visual_editor_label')) ?>,
@@ -607,7 +681,10 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
             networkErrorPrefix: <?= json_encode(t('editor.js.network_error_prefix')) ?>,
             deeplButtonTemplate: <?= json_encode(t('editor.deepl_button', ['src' => '%SRC%', 'tgt' => '%TGT%'])) ?>,
             aiImportStartButton: <?= json_encode(t('editor.ai_import_start_button')) ?>,
-            aiImportLoading: <?= json_encode(t('editor.ai_import_loading')) ?>
+            aiImportLoading: <?= json_encode(t('editor.ai_import_loading')) ?>,
+            sessionExpired: <?= json_encode(t('editor.session_expired')) ?>,
+            offline: <?= json_encode(t('editor.offline')) ?>,
+            draftFound: <?= json_encode(t('editor.draft_found')) ?>
         };
 
         document.addEventListener('DOMContentLoaded', () => {
@@ -617,10 +694,106 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
             const markDirty = () => {
                 formDirty = true;
                 document.getElementById('dirtyIndicator').style.display = 'inline';
+                clearTimeout(draftTimer);
+                draftTimer = setTimeout(storeDraft, 800);
             };
             form.addEventListener('input', markDirty);
             form.addEventListener('change', markDirty);
+            form.addEventListener('submit', submitEditForm);
+            offerDraft();
+            if (saveRejected) markDirty();
+            setInterval(checkSession, 5 * 60 * 1000);
         });
+
+        // Sicherung im Browser: ueberlebt Absturz, abgelaufene Sitzung und versehentliches Schliessen.
+        const draftKey = <?= json_encode("pg-draft-$docId-$targetLang" . ($editLive ? '-live' : '')) ?>;
+        const justSaved = <?= json_encode(str_starts_with((string)($_GET['msg'] ?? ''), 'saved_') && !$pendingSaveInput) ?>;
+        if (justSaved) {
+            // Sonst gaelte ein spaeterer Entwurf nach dem Neuladen als schon gespeichert.
+            const url = new URL(location.href);
+            url.searchParams.delete('msg');
+            history.replaceState(null, '', url);
+        }
+        const saveRejected = <?= json_encode((bool)$pendingSaveInput) ?>;
+        let draftTimer = 0;
+        let submitting = false;
+
+        function draftFields() {
+            const form = document.getElementById('editForm');
+            return {
+                title: form.elements.title.value,
+                slug: form.elements.slug.value,
+                change_note: form.elements.change_note.value,
+                content: isCodeMode ? document.getElementById('rawCodeEditor').value : document.getElementById('visualEditor').innerHTML
+            };
+        }
+        function storeDraft() {
+            try { localStorage.setItem(draftKey, JSON.stringify({ at: Date.now(), fields: draftFields() })); } catch (e) {}
+        }
+        function readDraft() {
+            try { return JSON.parse(localStorage.getItem(draftKey) || 'null'); } catch (e) { return null; }
+        }
+        function dropDraft() {
+            try { localStorage.removeItem(draftKey); } catch (e) {}
+            document.getElementById('draftStrip').style.display = 'none';
+        }
+        function offerDraft() {
+            const draft = readDraft();
+            if (saveRejected) return; // die abgelehnte Eingabe steht schon im Formular
+            if (!draft || !draft.fields) return;
+            const now = draftFields();
+            if (justSaved || Object.keys(now).every((k) => now[k] === draft.fields[k])) { dropDraft(); return; }
+            document.getElementById('draftStripText').textContent = i18n.draftFound.replace(':date', new Date(draft.at).toLocaleString());
+            document.getElementById('draftStrip').style.display = 'block';
+        }
+        function restoreDraft() {
+            const draft = readDraft();
+            if (!draft) return;
+            const form = document.getElementById('editForm');
+            ['title', 'slug', 'change_note'].forEach((k) => { form.elements[k].value = draft.fields[k]; });
+            document.getElementById('visualEditor').innerHTML = draft.fields.content;
+            document.getElementById('rawCodeEditor').value = draft.fields.content;
+            document.getElementById('draftStrip').style.display = 'none';
+            updateWordCounts();
+            form.dispatchEvent(new Event('input'));
+        }
+
+        // Haelt die Sitzung wach und holt nach einer neuen Anmeldung das passende Formular-Token.
+        async function checkSession() {
+            let message = i18n.sessionExpired;
+            try {
+                const res = await fetch('/admin/edit?doc_id=<?= $docId ?>&ping=1', { cache: 'no-store' });
+                if (res.status >= 500) throw new Error();
+                // Ohne gueltige Sitzung kommt statt der Antwort die Anmeldeseite.
+                const data = await res.json().catch(() => null);
+                if (data && data.csrf) {
+                    CSRF_TOKEN = data.csrf;
+                    document.querySelectorAll('input[name=csrf_token]').forEach((el) => { el.value = data.csrf; });
+                    document.getElementById('sessionStrip').style.display = 'none';
+                    return true;
+                }
+            } catch (e) {
+                message = i18n.offline;
+            }
+            document.getElementById('sessionStripText').textContent = message;
+            document.getElementById('sessionStripLogin').style.display = message === i18n.offline ? 'none' : '';
+            document.getElementById('sessionStrip').style.display = 'block';
+            return false;
+        }
+        async function submitEditForm(e) {
+            e.preventDefault();
+            if (submitting) return;
+            submitting = true;
+            clearTimeout(draftTimer);
+            storeDraft();
+            if (await checkSession()) {
+                prepareSubmit();
+                e.target.submit();
+            } else {
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+            submitting = false;
+        }
 
         window.addEventListener('beforeunload', (e) => {
             if (!formDirty) return;

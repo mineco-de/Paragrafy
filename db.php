@@ -6,7 +6,7 @@ declare(strict_types=1);
 
 // CalVer: JAHR.MONAT.BUILD - BUILD zaehlt Releases innerhalb des Monats hoch (startet bei 1).
 // Siehe CHANGELOG.md fuer die Aenderungen je Version.
-define('PARAGRAFY_VERSION', '2026.12.3');
+define('PARAGRAFY_VERSION', '2026.12.4');
 define('PARAGRAFY_WEBSITE', 'https://paragrafy.cloud');
 define('PARAGRAFY_DIR', __DIR__);
 // Where persistent data (DB, config, backups, .env) lives. Defaults to the
@@ -2226,6 +2226,11 @@ function load_document_context(PDO $db, int $docId): ?array {
  * Returns ['saved' => bool, 'needs_confirmation' => bool, 'unfilled' => string[], 'status' => string]
  * (plus the sanitized 'title', 'slug', 'content', 'change_note' when confirmation is needed).
  * Published saves containing unfilled company placeholders are NOT saved unless confirm_unfilled is set.
+ * An empty text cannot go live and an address must be unique per project and language; both are
+ * reported as ['saved' => false, 'error' => message, 'error_code' => 'empty'|'slug_format'|'slug_taken'].
+ *
+ * A scheduled version survives a direct save: it is a text of its own and still goes live on its date.
+ * Set cancel_scheduled when the saved text replaces it (the editor does when the scheduled version is edited).
  */
 function save_translation_for_document(PDO $db, array $doc, string $lang, array $input, ?string $actor = null): array {
     $docId = (int)$doc['id'];
@@ -2236,6 +2241,26 @@ function save_translation_for_document(PDO $db, array $doc, string $lang, array 
     $changeNote = trim((string)($input['change_note'] ?? ''));
     $scheduledAt = !empty($input['scheduled_at']) ? (string)$input['scheduled_at'] : null;
     $confirmUnfilled = !empty($input['confirm_unfilled']);
+
+    $stmtOld = $db->prepare("SELECT content, title, slug, scheduled_at FROM translations WHERE document_id = ? AND lang = ?");
+    $stmtOld->execute([$docId, $lang]);
+    $oldRow = $stmtOld->fetch();
+
+    $errorCode = null;
+    if ($status !== 'draft' && ($title === '' || !legal_text_has_content($content))) {
+        $errorCode = 'empty';
+    } elseif ($slug !== '' && $slug !== ($oldRow['slug'] ?? null)) {
+        // Nur neue Adressen pruefen: bestehende Texte bleiben speicherbar, auch wenn ihre alte Adresse heute nicht mehr durchginge.
+        $errorCode = !preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,98}$/', $slug) ? 'slug_format'
+            : (translation_slug_taken($db, (int)$doc['project_id'], $docId, $lang, $slug) ? 'slug_taken' : null);
+    }
+    if ($errorCode !== null) {
+        return [
+            'saved' => false, 'needs_confirmation' => false, 'unfilled' => [], 'status' => $status,
+            'error' => t('editor.error.' . $errorCode, ['slug' => $slug]), 'error_code' => $errorCode,
+            'title' => $title, 'slug' => $slug, 'content' => $content, 'change_note' => $changeNote,
+        ];
+    }
 
     if ($status === 'published' && !$confirmUnfilled) {
         $stmtProject = $db->prepare("SELECT * FROM projects WHERE id = ?");
@@ -2261,10 +2286,6 @@ function save_translation_for_document(PDO $db, array $doc, string $lang, array 
             $sourceHash = md5((string)($stmtSrc->fetchColumn() ?: ''));
         }
     }
-
-    $stmtOld = $db->prepare("SELECT content, title, slug FROM translations WHERE document_id = ? AND lang = ?");
-    $stmtOld->execute([$docId, $lang]);
-    $oldRow = $stmtOld->fetch();
 
     if ($status === 'scheduled' && $scheduledAt !== null) {
         $scheduledBy = $actor ?? ($_SESSION['paragrafy_user_name'] ?? 'Admin');
@@ -2312,10 +2333,13 @@ function save_translation_for_document(PDO $db, array $doc, string $lang, array 
         INSERT INTO translations (document_id, lang, title, slug, content, previous_content, status, change_note, source_hash, scheduled_at, scheduled_title, scheduled_slug, scheduled_content, scheduled_note, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '', '', '', CURRENT_TIMESTAMP)
         ON CONFLICT(document_id, lang) DO UPDATE SET
-        title=excluded.title, slug=excluded.slug, previous_content=translations.content, content=excluded.content, status=excluded.status, change_note=excluded.change_note, source_hash=excluded.source_hash, scheduled_at=NULL, scheduled_title='', scheduled_slug='', scheduled_content='', scheduled_note='', updated_at=CURRENT_TIMESTAMP
+        title=excluded.title, slug=excluded.slug, previous_content=translations.content, content=excluded.content, status=excluded.status, change_note=excluded.change_note, source_hash=excluded.source_hash, updated_at=CURRENT_TIMESTAMP
     ");
     $stmt->execute([$docId, $lang, $title, $slug, $content, $prevContent, $status, $changeNote, $sourceHash]);
     $versionId = record_translation_version($db, $docId, $lang, $title, $slug, $content, $changeNote, $status, $actor);
+    if (!empty($input['cancel_scheduled'])) {
+        clear_scheduled_change($db, $docId, $lang);
+    }
 
     if ($status === 'published') {
         enqueue_webhook($doc, [
@@ -2336,6 +2360,34 @@ function save_translation_for_document(PDO $db, array $doc, string $lang, array 
     return ['saved' => true, 'needs_confirmation' => false, 'unfilled' => [], 'status' => $status];
 }
 
+/** True if the HTML shows any text (an editor field that was emptied still contains tags and &nbsp;). */
+function legal_text_has_content(string $html): bool {
+    $text = html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    return preg_replace('/[\s\x{00A0}\x{200B}]+/u', '', $text) !== '';
+}
+
+/** Whether another document already answers under this address (own slug, scheduled slug or the document type's default). */
+function translation_slug_taken(PDO $db, int $projectId, int $docId, string $lang, string $slug): bool {
+    $stmt = $db->prepare("
+        SELECT 1 FROM translations t
+        JOIN documents d ON d.id = t.document_id
+        JOIN doc_types dt ON dt.id = d.doc_type_id
+        WHERE d.project_id = ? AND t.lang = ? AND d.id != ?
+          AND (t.slug = ? OR dt.slug = ? OR (t.scheduled_at IS NOT NULL AND t.scheduled_slug = ?))
+        LIMIT 1
+    ");
+    $stmt->execute([$projectId, $lang, $docId, $slug, $slug, $slug]);
+    return (bool)$stmt->fetchColumn();
+}
+
+/** Drops the scheduled version of a text; the live version is not touched. */
+function clear_scheduled_change(PDO $db, int $docId, string $lang): void {
+    $db->prepare("
+        UPDATE translations SET scheduled_at = NULL, scheduled_title = '', scheduled_slug = '', scheduled_content = '', scheduled_note = '', scheduled_by = ''
+        WHERE document_id = ? AND lang = ?
+    ")->execute([$docId, $lang]);
+}
+
 /**
  * Re-publishes an older version of a translation (shared by the admin editor and API callers).
  * Returns false if the version does not belong to this document/language.
@@ -2349,9 +2401,13 @@ function restore_translation_version(PDO $db, array $doc, string $lang, int $ver
         return false;
     }
 
-    $stmtOld = $db->prepare("SELECT content FROM translations WHERE document_id = ? AND lang = ?");
+    $stmtOld = $db->prepare("SELECT content, slug FROM translations WHERE document_id = ? AND lang = ?");
     $stmtOld->execute([$docId, $lang]);
     $oldRow = $stmtOld->fetch();
+    if ($oldRow && $version['slug'] !== $oldRow['slug'] && translation_slug_taken($db, (int)$doc['project_id'], $docId, $lang, (string)$version['slug'])) {
+        // Die alte Adresse gehoert inzwischen einem anderen Text.
+        $version['slug'] = $oldRow['slug'];
+    }
     $prevContent = $oldRow ? $oldRow['content'] : $version['content'];
     $noteRestored = t('editor.restored_note', ['date' => local_datetime($version['created_at'])]);
 
@@ -2369,7 +2425,7 @@ function restore_translation_version(PDO $db, array $doc, string $lang, int $ver
         INSERT INTO translations (document_id, lang, title, slug, content, previous_content, status, change_note, source_hash, scheduled_at, scheduled_title, scheduled_slug, scheduled_content, scheduled_note, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, 'published', ?, ?, NULL, '', '', '', '', CURRENT_TIMESTAMP)
         ON CONFLICT(document_id, lang) DO UPDATE SET
-        title=excluded.title, slug=excluded.slug, previous_content=translations.content, content=excluded.content, status='published', change_note=excluded.change_note, source_hash=excluded.source_hash, scheduled_at=NULL, scheduled_title='', scheduled_slug='', scheduled_content='', scheduled_note='', updated_at=CURRENT_TIMESTAMP
+        title=excluded.title, slug=excluded.slug, previous_content=translations.content, content=excluded.content, status='published', change_note=excluded.change_note, source_hash=excluded.source_hash, updated_at=CURRENT_TIMESTAMP
     ");
     $stmt->execute([$docId, $lang, $version['title'], $version['slug'], $version['content'], $prevContent, $noteRestored, $sourceHash]);
     $newVersionId = record_translation_version($db, $docId, $lang, $version['title'], $version['slug'], $version['content'], $noteRestored, 'published', $actor);
@@ -2537,9 +2593,6 @@ function approve_pending_change(PDO $db, array $doc, string $lang, bool $confirm
     if (!$pending) {
         return ['saved' => false, 'needs_confirmation' => false, 'unfilled' => [], 'status' => 'published', 'no_pending' => true];
     }
-    $stmtSch = $db->prepare("SELECT scheduled_at FROM translations WHERE document_id = ? AND lang = ?");
-    $stmtSch->execute([(int)$doc['id'], $lang]);
-    $hadScheduled = !empty($stmtSch->fetchColumn());
     // Im Verlauf soll stehen, wer freigegeben hat und von wem der Text stammt.
     $approver = $actor ?? ($_SESSION['paragrafy_user_name'] ?? 'Admin');
     $actor = $pending['proposed_by'] !== '' && $pending['proposed_by'] !== $approver
@@ -2551,7 +2604,6 @@ function approve_pending_change(PDO $db, array $doc, string $lang, bool $confirm
     ], $actor);
     if (!empty($result['saved'])) {
         discard_pending_change($db, (int)$doc['id'], $lang);
-        $result['cancelled_scheduled_change'] = $hadScheduled;
     }
     return $result;
 }

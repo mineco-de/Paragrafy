@@ -299,6 +299,8 @@ If a document isn't translated into the requested language yet, the response fal
 <script src="https://legal.yourdomain.com/consent.js"></script>
 ```
 
+Both buttons look the same, so declining is as easy as accepting. Visitors must be able to change their mind: add a link such as `<a href="#cookie-settings">Cookie settings</a>` to your footer (or call `paragrafyConsent.open()`), it shows the banner again. `paragrafyConsent.get()` returns `accepted`, `declined` or `null`, and every decision fires the `paragrafy:consent` event on `document` with `detail.consent`. After a withdrawal your site has to stop the affected scripts itself, a page reload is the simplest way.
+
 **Consent proof logging** — simply embedding the banner does not by itself trigger a server-side log; consent logging must be enabled per project under **Settings → Consent Proof**. Once active, `/consent.js` sends an additional fire-and-forget request to `/api/consent-log` on every "Accept"/"Necessary only" click, creating a proof record containing:
 
 - timestamp and action (accepted/rejected)
