@@ -569,10 +569,11 @@ function language_redirect_script(array $urls, string $currentLang): string {
     }
     $flags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_SLASHES;
     return '<script>(function(){'
-        . 'var p=location.pathname.replace(/\/+$/,"");if(p.split("/").length>2||/^\/[a-z]{2}$/i.test(p))return;'
         . 'var urls=' . json_encode($urls, $flags) . ',cur=' . json_encode($currentLang, $flags) . ',l=navigator.languages||[navigator.language||""];'
-        . 'for(var i=0;i<l.length;i++){var c=String(l[i]).slice(0,2).toLowerCase();if(c===cur)return;'
-        . 'if(Object.prototype.hasOwnProperty.call(urls,c)){location.replace(urls[c]+location.search+location.hash);return;}}'
+        . 'var p=location.pathname.replace(/\/+$/,"").slice(1).toLowerCase();if(p.indexOf("/")>-1||p===cur)return;'
+        . 'for(var i=0;i<l.length;i++){var f=String(l[i]).toLowerCase(),c=[f,f.split("-")[0]];'
+        . 'for(var k=0;k<2;k++){if(c[k]===cur)return;'
+        . 'if(Object.prototype.hasOwnProperty.call(urls,c[k])){location.replace(urls[c[k]]+location.search+location.hash);return;}}}'
         . '})();</script>';
 }
 

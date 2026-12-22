@@ -13,7 +13,10 @@ retroactively — see the git history for those.
 ### Added
 - Dashboard: notice when texts were changed or proposed by an AI agent (MCP), a "Recent changes" card,
   and a change view (`/admin/change`) that shows word by word what was added and removed. Agents are
-  marked with a badge in the notices, the audit log and the version history.
+  marked with a badge in the notices and the audit log. Texts scheduled by an agent are listed until they
+  go live and keep the agent as author.
+- An approval only applies to the proposal that was shown; if the agent replaced it in the meantime, the
+  new version is shown first.
 - "Visit website" link on the overview and on every legal text. The address is derived from the
   domain (`legal.example.com` -> `example.com`) and can be set per project (`website_url`, `-` hides it).
 - Canonical and `hreflang` tags, and a collapsible table of contents on small screens.

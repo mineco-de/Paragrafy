@@ -12,7 +12,7 @@ const AGENT_ACTOR_PREFIX = 'Agent: ';
 const AGENT_CHANGES_DEFAULT_DAYS = 30;
 
 /** Ab dieser Tabellengroesse (alt x neu) wird nicht mehr fein verglichen, sondern komplett ersetzt. */
-const DIFF_MAX_CELLS = 4_000_000;
+const DIFF_MAX_CELLS = 1_000_000;
 
 function is_agent_actor(string $name): bool {
     return str_starts_with($name, AGENT_ACTOR_PREFIX);
@@ -286,7 +286,7 @@ function project_recent_versions(PDO $db, int $projectId, int $limit, string $wh
         JOIN documents d ON d.id = v.document_id
         JOIN doc_types dt ON dt.id = d.doc_type_id
         WHERE d.project_id = ? AND $where
-        ORDER BY v.id DESC
+        ORDER BY v.created_at DESC, v.id DESC
         LIMIT " . max(1, $limit));
     $stmt->execute([$projectId, ...$params]);
     return $stmt->fetchAll();
@@ -303,9 +303,21 @@ function unseen_agent_versions(PDO $db, int $projectId, int $limit = 50): array 
     $stmt->execute([change_viewer_key(), $projectId]);
     $seen = $stmt->fetchColumn();
     [$where, $params] = $seen !== false
-        ? ['v.id > ?', [(int)$seen]]
+        // Importierte alte Fassungen bekommen neue IDs -- deshalb zusaetzlich nach Zeit abgrenzen.
+        ? ["v.id > ? AND v.created_at >= COALESCE((SELECT created_at FROM translation_versions WHERE id = ?), '')", [(int)$seen, (int)$seen]]
         : ["v.created_at >= datetime('now', ?)", ['-' . AGENT_CHANGES_DEFAULT_DAYS . ' days']];
     return project_recent_versions($db, $projectId, $limit, "v.user_name LIKE ? AND $where", [AGENT_ACTOR_PREFIX . '%', ...$params]);
+}
+
+/** Von KI-Agenten geplante Neufassungen, die noch nicht live sind. @return list<array<string,mixed>> */
+function agent_scheduled_changes(PDO $db, int $projectId): array {
+    $stmt = $db->prepare("
+        SELECT t.* FROM translations t JOIN documents d ON d.id = t.document_id
+        WHERE d.project_id = ? AND t.scheduled_at IS NOT NULL AND t.scheduled_by LIKE ?
+        ORDER BY t.scheduled_at
+    ");
+    $stmt->execute([$projectId, AGENT_ACTOR_PREFIX . '%']);
+    return $stmt->fetchAll();
 }
 
 /** Merkt sich, bis zu welcher Fassung der Nutzer die Hinweise gesehen hat (nie rueckwaerts). */
@@ -323,8 +335,8 @@ function mark_agent_changes_seen(PDO $db, int $projectId, int $upToVersionId): v
  * @return array{title:?string, slug:?string, content:string}|null null = es gab vorher nichts Bekanntes
  */
 function previous_version(PDO $db, array $version): ?array {
-    $stmt = $db->prepare("SELECT title, slug, content FROM translation_versions WHERE document_id = ? AND lang = ? AND id < ? ORDER BY id DESC LIMIT 1");
-    $stmt->execute([$version['document_id'], $version['lang'], $version['id']]);
+    $stmt = $db->prepare("SELECT title, slug, content FROM translation_versions WHERE document_id = ? AND lang = ? AND (created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC, id DESC LIMIT 1");
+    $stmt->execute([$version['document_id'], $version['lang'], $version['created_at'], $version['created_at'], $version['id']]);
     if ($row = $stmt->fetch()) {
         return $row;
     }
@@ -395,6 +407,7 @@ function render_version_row(PDO $db, array $version): string {
 /** Dashboard-Kaesten: offene Vorschlaege und neue Aenderungen durch KI-Agenten. */
 function render_change_notices(PDO $db, array $project, array $pending): string {
     $unseen = unseen_agent_versions($db, (int)$project['id']);
+    $scheduled = agent_scheduled_changes($db, (int)$project['id']);
     ob_start();
     ?>
     <?php if ($pending): ?>
@@ -414,6 +427,29 @@ function render_change_notices(PDO $db, array $project, array $pending): string 
                     </div>
                     <?= diff_summary_html(legal_text_diff((string)$pc['live_content'], $pc['content'])) ?>
                     <a class="pg-btn" style="padding:7px 14px;font-size:12.5px" href="/admin/change?pending=<?= (int)$pc['id'] ?>"><?= htmlspecialchars(t('changes.review_button')) ?></a>
+                </div>
+            <?php endforeach; ?>
+        </div>
+    <?php endif; ?>
+
+    <?php if ($scheduled): ?>
+        <div class="pg-notice pending" id="agent-scheduled">
+            <div class="pg-notice-head">
+                <div>
+                    <h2><?= htmlspecialchars(t('changes.scheduled_heading', ['count' => count($scheduled)], count($scheduled))) ?></h2>
+                    <p><?= htmlspecialchars(t('changes.scheduled_sub')) ?></p>
+                </div>
+            </div>
+            <?php foreach ($scheduled as $s): ?>
+                <?php $url = '/admin/edit?doc_id=' . (int)$s['document_id'] . '&lang=' . rawurlencode($s['lang']); ?>
+                <div class="pg-change">
+                    <div class="pg-change-main">
+                        <a class="pg-change-title" href="<?= htmlspecialchars($url) ?>"><?= htmlspecialchars($s['scheduled_title'] ?: $s['title']) ?></a><span class="pg-change-lang"><?= htmlspecialchars(strtoupper($s['lang'])) ?></span>
+                        <?php if ((string)$s['scheduled_note'] !== ''): ?><div class="pg-change-note"><?= htmlspecialchars($s['scheduled_note']) ?></div><?php endif; ?>
+                        <div class="pg-change-meta"><?= actor_html((string)$s['scheduled_by']) ?> &middot; <?= htmlspecialchars(t('admin.matrix.table.scheduled_title', ['date' => date('d.m.Y H:i', (int)strtotime($s['scheduled_at']))])) ?></div>
+                    </div>
+                    <?= diff_summary_html(legal_text_diff($s['status'] === 'published' ? (string)$s['content'] : '', (string)$s['scheduled_content'])) ?>
+                    <a class="pg-btn-secondary" style="padding:6px 12px;font-size:12px" href="<?= htmlspecialchars($url) ?>"><?= htmlspecialchars(t('changes.review_button')) ?></a>
                 </div>
             <?php endforeach; ?>
         </div>
@@ -547,6 +583,7 @@ function handle_change_view(PDO $db, array $projects): void {
                     <?php if ((string)$change['change_note'] !== ''): ?>
                         <div class="pg-card pg-card-pad"><strong><?= htmlspecialchars(t('changes.note_label')) ?></strong> <?= htmlspecialchars($change['change_note']) ?></div>
                     <?php endif; ?>
+                    <?php if (($_GET['msg'] ?? '') === 'proposal_changed'): ?><div class="pg-alert pg-alert-amber"><div><?= htmlspecialchars(t('changes.proposal_changed')) ?></div></div><?php endif; ?>
                     <?php if ($isStale): ?><div class="pg-alert pg-alert-amber"><div><?= t('editor.pending_stale') ?></div></div><?php endif; ?>
                     <?php if ($isPending && !empty($live['scheduled_at'])): ?><div class="pg-alert pg-alert-amber"><div><?= t('editor.pending_scheduled') ?></div></div><?php endif; ?>
 
@@ -554,6 +591,7 @@ function handle_change_view(PDO $db, array $projects): void {
                         <?php if ($isPending): ?>
                             <form method="post" action="<?= htmlspecialchars($editUrl) ?>" style="display:flex;gap:10px;flex-wrap:wrap;margin:0">
                                 <?= csrf_field() ?>
+                                <input type="hidden" name="proposal_hash" value="<?= translation_state_hash($change) ?>">
                                 <button type="submit" name="action" value="approve_pending" class="pg-btn"><?= htmlspecialchars(t('changes.approve_button')) ?></button>
                                 <button type="submit" name="action" value="discard_pending" class="pg-btn-secondary" onclick="return confirm(<?= htmlspecialchars((string)json_encode(t('editor.pending_discard_confirm')), ENT_QUOTES) ?>)"><?= htmlspecialchars(t('changes.discard_button')) ?></button>
                             </form>

@@ -309,6 +309,7 @@ function ensure_schema_migrations(PDO $pdo): void {
                 'scheduled_slug' => "TEXT DEFAULT ''",
                 'scheduled_content' => "TEXT DEFAULT ''",
                 'scheduled_note' => "TEXT DEFAULT ''",
+                'scheduled_by' => "TEXT DEFAULT ''",
                 'reviewed_at' => "DATETIME DEFAULT NULL"
             ];
             foreach ($transNewCols as $tc => $ttype) {
@@ -546,6 +547,7 @@ function init_database_schema(PDO $pdo): void {
             scheduled_slug TEXT DEFAULT '',
             scheduled_content TEXT DEFAULT '',
             scheduled_note TEXT DEFAULT '',
+            scheduled_by TEXT DEFAULT '',
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE,
             UNIQUE(document_id, lang)
@@ -659,7 +661,7 @@ function check_and_publish_scheduled(PDO $pdo, ?array $project = null): array {
     try {
         $nowStr = date('Y-m-d H:i:s');
         $sql = "
-            SELECT t.id, t.document_id, t.lang, t.title, t.slug, t.content, t.scheduled_title, t.scheduled_slug, t.scheduled_content, t.scheduled_note, t.scheduled_at,
+            SELECT t.id, t.document_id, t.lang, t.title, t.slug, t.content, t.scheduled_title, t.scheduled_slug, t.scheduled_content, t.scheduled_note, t.scheduled_by, t.scheduled_at,
                    d.project_id, p.name as project_name, p.domain, p.webhook_url, p.webhook_secret
             FROM translations t
             JOIN documents d ON t.document_id = d.id
@@ -699,6 +701,8 @@ function check_and_publish_scheduled(PDO $pdo, ?array $project = null): array {
             $upd->execute([$row['id']]);
             $publishedCount++;
 
+            // Von einem KI-Agenten geplante Texte bleiben auch beim Livegang als seine Aenderung erkennbar.
+            $author = str_starts_with((string)$row['scheduled_by'], 'Agent: ') ? $row['scheduled_by'] : t('db.scheduled_publish_note');
             $versionId = record_translation_version(
                 $pdo,
                 (int)$row['document_id'],
@@ -708,9 +712,9 @@ function check_and_publish_scheduled(PDO $pdo, ?array $project = null): array {
                 $row['scheduled_content'] !== '' ? $row['scheduled_content'] : $row['content'],
                 $row['scheduled_note'],
                 'published',
-                t('db.scheduled_publish_note')
+                $author
             );
-            log_audit((int)$row['project_id'], $row['project_name'], t('editor.audit.saved', ['title' => $finalTitle, 'lang' => strtoupper($row['lang']), 'status' => t('editor.audit.status_published')]), t('db.scheduled_publish_note'), ['document_id' => (int)$row['document_id'], 'lang' => $row['lang'], 'version_id' => $versionId]);
+            log_audit((int)$row['project_id'], $row['project_name'], t('editor.audit.saved', ['title' => $finalTitle, 'lang' => strtoupper($row['lang']), 'status' => t('editor.audit.status_published')]), $author, ['document_id' => (int)$row['document_id'], 'lang' => $row['lang'], 'version_id' => $versionId]);
 
             enqueue_webhook($row, [
                 'event_type' => 'legal_text.updated',
@@ -2153,7 +2157,10 @@ function project_website_url(array $project): string {
         return normalize_website_url($url);
     }
     if (preg_match('/^(?:legal|recht|rechtliches|rechtstexte|law|terms|policies|datenschutz|impressum)\.((?:[a-z0-9-]+\.)+[a-z]{2,})$/i', (string)$project['domain'], $m)) {
-        return 'https://' . strtolower($m[1]);
+        // Cloud-Subdomains (terms.paragrafy.cloud) sagen nichts ueber die Website des Kunden aus.
+        $host = strtolower($m[1]);
+        $isProviderDomain = $host === parse_url(PARAGRAFY_WEBSITE, PHP_URL_HOST) && strtolower((string)$project['domain']) !== 'legal.' . $host;
+        return $isProviderDomain ? '' : 'https://' . $host;
     }
     return '';
 }
@@ -2260,6 +2267,7 @@ function save_translation_for_document(PDO $db, array $doc, string $lang, array 
     $oldRow = $stmtOld->fetch();
 
     if ($status === 'scheduled' && $scheduledAt !== null) {
+        $scheduledBy = $actor ?? ($_SESSION['paragrafy_user_name'] ?? 'Admin');
         if ($oldRow) {
             $stmt = $db->prepare("
                 UPDATE translations SET
@@ -2267,16 +2275,17 @@ function save_translation_for_document(PDO $db, array $doc, string $lang, array 
                     scheduled_title = ?,
                     scheduled_slug = ?,
                     scheduled_content = ?,
-                    scheduled_note = ?
+                    scheduled_note = ?,
+                    scheduled_by = ?
                 WHERE document_id = ? AND lang = ?
             ");
-            $stmt->execute([$scheduledAt, $title, $slug, $content, $changeNote, $docId, $lang]);
+            $stmt->execute([$scheduledAt, $title, $slug, $content, $changeNote, $scheduledBy, $docId, $lang]);
         } else {
             $stmt = $db->prepare("
-                INSERT INTO translations (document_id, lang, title, slug, content, previous_content, status, change_note, source_hash, scheduled_at, scheduled_title, scheduled_slug, scheduled_content, scheduled_note, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                INSERT INTO translations (document_id, lang, title, slug, content, previous_content, status, change_note, source_hash, scheduled_at, scheduled_title, scheduled_slug, scheduled_content, scheduled_note, scheduled_by, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             ");
-            $stmt->execute([$docId, $lang, $title, $slug, $content, $content, $changeNote, $sourceHash, $scheduledAt, $title, $slug, $content, $changeNote]);
+            $stmt->execute([$docId, $lang, $title, $slug, $content, $content, $changeNote, $sourceHash, $scheduledAt, $title, $slug, $content, $changeNote, $scheduledBy]);
         }
 
         $currentSlugForPreview = $oldRow['slug'] ?? $slug;
@@ -2923,7 +2932,7 @@ function export_project_backup(PDO $db, int $projectId): array {
                 title TEXT NOT NULL, slug TEXT NOT NULL, content TEXT NOT NULL,
                 previous_content TEXT DEFAULT '', status TEXT DEFAULT 'draft', change_note TEXT DEFAULT '',
                 source_hash TEXT DEFAULT '', scheduled_at DATETIME DEFAULT NULL, scheduled_title TEXT DEFAULT '',
-                scheduled_slug TEXT DEFAULT '', scheduled_content TEXT DEFAULT '', scheduled_note TEXT DEFAULT '',
+                scheduled_slug TEXT DEFAULT '', scheduled_content TEXT DEFAULT '', scheduled_note TEXT DEFAULT '', scheduled_by TEXT DEFAULT '',
                 reviewed_at DATETIME DEFAULT NULL,
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
             );
@@ -3101,9 +3110,13 @@ function import_project_backup(PDO $db, string $tmpPath, int $targetProjectId): 
             INSERT INTO translation_versions (document_id, lang, title, slug, content, change_note, status, user_name, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ");
+        $findVersion = $db->prepare("SELECT 1 FROM translation_versions WHERE document_id = ? AND lang = ? AND created_at = ? AND user_name = ? AND content = ? LIMIT 1");
         foreach ($importVersions as $v) {
             $mappedDocId = $documentIdMap[$v['document_id']] ?? null;
             if ($mappedDocId === null) continue;
+            // Erneuter Import desselben Exports: vorhandene Fassungen nicht verdoppeln.
+            $findVersion->execute([$mappedDocId, $v['lang'], $v['created_at'], $v['user_name'], $v['content']]);
+            if ($findVersion->fetchColumn()) continue;
             $insertVersion->execute([
                 $mappedDocId, $v['lang'], $v['title'], $v['slug'], $v['content'],
                 $v['change_note'], $v['status'], $v['user_name'], $v['created_at'],

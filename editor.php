@@ -158,12 +158,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     if ($action === 'approve_pending' || $action === 'discard_pending') {
+        // Ein Agent kann seinen Vorschlag jederzeit ersetzen: nur ueber den Text entscheiden, der angezeigt wurde.
+        $shown = get_pending_change($db, $docId, $targetLang);
+        if (!$shown || !hash_equals(translation_state_hash($shown), (string)($_POST['proposal_hash'] ?? ''))) {
+            header('Location: ' . ($shown ? '/admin/change?pending=' . (int)$shown['id'] . '&msg=proposal_changed' : '/admin?msg=change_gone'));
+            exit;
+        }
         if ($action === 'discard_pending') {
-            $discarded = get_pending_change($db, $docId, $targetLang);
             discard_pending_change($db, $docId, $targetLang);
-            if ($discarded) {
-                log_audit((int)$doc['project_id'], $doc['project_name'], t('editor.audit.proposal_discarded', ['title' => $discarded['title'], 'lang' => strtoupper($targetLang), 'by' => $discarded['proposed_by']]), null, ['document_id' => $docId, 'lang' => $targetLang]);
-            }
+            log_audit((int)$doc['project_id'], $doc['project_name'], t('editor.audit.proposal_discarded', ['title' => $shown['title'], 'lang' => strtoupper($targetLang), 'by' => $shown['proposed_by']]), null, ['document_id' => $docId, 'lang' => $targetLang]);
             header("Location: /admin/edit?doc_id=$docId&lang=$targetLang&msg=pending_discarded");
             exit;
         }
@@ -329,6 +332,7 @@ $isStandardDocType = find_reference_template_for_slug($doc['default_slug']) !== 
                 <?php if ($pendingApproveUnfilled): ?> <strong><?= htmlspecialchars(t('editor.unfilled_placeholders_warning', ['tokens' => implode(', ', $pendingApproveUnfilled)])) ?></strong><?php endif; ?></span>
                 <form method="post" style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">
                     <?= csrf_field() ?>
+                    <input type="hidden" name="proposal_hash" value="<?= translation_state_hash($pendingChange) ?>">
                     <?php if ($pendingApproveUnfilled): ?><input type="hidden" name="confirm_unfilled" value="1"><?php endif; ?>
                     <button type="submit" name="action" value="approve_pending" class="pg-btn" style="padding:7px 13px;font-size:12.5px;white-space:nowrap"><?= t('editor.pending_approve') ?></button>
                     <button type="submit" name="action" value="discard_pending" class="pg-btn-secondary" style="padding:7px 13px;font-size:12.5px;white-space:nowrap" onclick="return confirm('<?= htmlspecialchars(t('editor.pending_discard_confirm'), ENT_QUOTES) ?>')"><?= t('editor.pending_discard') ?></button>
