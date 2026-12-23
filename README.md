@@ -35,15 +35,13 @@ Built for agencies, SaaS operators, and anyone who maintains legal pages for mor
 
 ## Screenshots
 
-<!-- TODO: swap in real screenshots from paragrafy.cloud/assets/ — dashboard, public viewer, editor, settings -->
-
 | Compliance Dashboard | Public Viewer |
 |---|---|
-| ![Paragrafy dashboard with compliance matrix](https://paragrafy.cloud/assets/paragrafy-dashboard.webp) | ![Paragrafy public legal text viewer](https://paragrafy.cloud/assets/paragrafy-frontend.webp) |
+| ![Paragrafy dashboard with compliance matrix](https://paragrafy.cloud/assets/paragrafy-dashboard-en.webp?v=2026-12) | ![Paragrafy public legal text viewer](https://paragrafy.cloud/assets/paragrafy-frontend-en.webp?v=2026-12) |
 
-| Editor with Language Tabs | Settings & Cron Endpoints |
+| Editor with Language Tabs | Backup & Automation Settings |
 |---|---|
-| ![Paragrafy editor with language tabs and HTML view](https://paragrafy.cloud/assets/paragrafy-editor.webp) | ![Paragrafy settings with cron endpoints](https://paragrafy.cloud/assets/paragrafy-settings.webp) |
+| ![Paragrafy editor with language tabs and visual editor](https://paragrafy.cloud/assets/paragrafy-editor-en.webp?v=2026-12) | ![Paragrafy settings with cron endpoints](https://paragrafy.cloud/assets/paragrafy-settings-en.webp?v=2026-12) |
 
 👉 Try it live: **[demo.paragrafy.cloud/admin](https://demo.paragrafy.cloud/admin)** (no username, password 12345678 - freely configurable, resets every 10 minutes).
 
@@ -52,26 +50,28 @@ Built for agencies, SaaS operators, and anyone who maintains legal pages for mor
 ## ✨ Key Features
 
 - **Multi-tenant / multi-domain routing** — detects the calling subdomain (`legal.yourdomain.com`, `legal.project-b.com`) and serves the matching project's legal texts, colors, and company data automatically.
-- **Compliance matrix with one-click toggle & copy-URL** — the admin dashboard shows at a glance which required texts exist in which languages (`DE`, `EN`, `ES`, `FR`, …), which are drafts, and which are missing, with instant toggles and one-click copy for every language URL.
-- **Scheduled publishing** — plan changes to your terms or privacy policy ahead of time with an effective date; the current version stays live until the deadline and is swapped automatically.
+- **Compliance matrix** — the admin dashboard shows at a glance which texts exist in which languages (`DE`, `EN`, `ES`, `FR`, …) and whether each one is live, scheduled, a draft, outdated, or missing. A click on a status opens the editor for that language; the public URL of every text can be copied with one click, and texts can be switched between required and optional.
+- **Recent changes & change view** — the dashboard lists who last changed which text, and a change view shows word by word what was added and removed.
+- **Scheduled publishing** — plan changes to your terms or privacy policy ahead of time with an effective date; the current version stays live until the deadline and is swapped automatically. You can still correct the live text in the meantime, or discard the schedule.
 - **Full-featured webhooks** — with queue, retry, and delivery logs. Notifies connected apps via `POST` on go-live (`legal_text.updated`) and upcoming changes (`legal_text.scheduled`, including a `preview_url`). Delivery runs asynchronously through a queue with automatic retry (up to 5 attempts, increasing backoff), so a slow receiver never blocks saving. See [WEBHOOKS.md](WEBHOOKS.md) for the full spec.
 - **Public preview of scheduled changes** — a scheduled, not-yet-live version is viewable ahead of time at `/{lang}/{slug}/preview` (and as JSON), e.g. to notify users in advance of upcoming ToS changes.
 - **Automatic rolling backups (7 days)** — a cron endpoint backs up the database daily and prunes older copies; the latest backups can be downloaded individually from settings.
-- **Full WYSIWYG & code editor** — a visual formatting toolbar (H2, H3, bold, italic, lists, links) with one-click toggle to raw HTML.
+- **Full WYSIWYG & code editor** — a visual formatting toolbar (H2, H3, bold, italic, lists, links) with one-click toggle to raw HTML. Unsaved edits are kept in the browser, and the editor warns instead of overwriting when someone else saved the same text meanwhile.
+- **AI import of existing texts (beta)** — import a legal page by URL or file; Anthropic Claude or OpenAI (your own API key) maps it to the matching template with placeholders, for you to review before publishing.
 - **Bidirectional DeepL translation** — translate any source text with protected placeholders (e.g. `DE → EN`, `EN → DE`, `ES → DE`) directly in the side-by-side editor.
 - **Automatic version sync (hash-diff)** — when a source text changes, Paragrafy flags every other language version as `⚠ Outdated`, with a built-in diff viewer (green = added, red = removed).
 - **Audit & deadline tracking with SMTP email** — get warned when texts haven't been reviewed within a configurable interval (e.g. 12 months), with optional email audit reports.
 - **Headless JSON API & in-app embed drawer** — endpoints under `/api/:lang/:slug`, plus a modal sheet script (`/embed.js`) for dropping legal text straight into your web apps.
-- **GDPR cookie consent banner** — a lightweight, dependency-free consent script (`/consent.js`).
+- **GDPR cookie consent banner** — a lightweight, dependency-free consent script (`/consent.js`) that visitors can reopen to withdraw their consent.
 - **Consent proof logging** — optional, server-side proof-of-consent log per decision: timestamp, action, anonymized IP, browser, and a hash of the displayed banner text. Exportable as CSV, with configurable retention.
 - **Notion/Stripe-style public viewer** — sticky table of contents with scroll-spy, reading time estimate, deep-link anchors, and live text filtering across all target languages.
-- **Backups & exports** — download a full database backup or all published legal texts as a sorted ZIP archive (by language/slug) from settings.
+- **Backups & exports** — download a full database backup or all published legal texts as a sorted ZIP archive (by language/slug) from settings. Restore a full backup, or move a single project to another instance.
 - **Unlimited custom document types** — go beyond the standard required pages and add project-wide documents (e.g. B2B terms, sponsorship agreements, license terms), optionally flagged as required.
-- **Multi-user management with email invites** — invite as many people as you like via email; they set their own password through an activation link. Every invited user gets full admin access — no roles or permissions to configure. Self-service "forgot password" included.
-- **Audit trail with CSV export** — a dedicated log tab shows who changed what and when — project settings, document types, publications, and user management — downloadable as CSV.
+- **Multi-user management with email invites** — invite as many people as you like via email; they set their own password through an activation link. Access can be limited to selected projects per person; user management itself stays with the primary admin. Self-service "forgot password" included.
+- **Audit trail with CSV export** — a dedicated log tab shows who changed what and when — project settings, document types, publications, and user management — searchable and downloadable as CSV.
 - **Version history with diff & restore** — every publish creates a new version. The editor shows full version history per language, including a diff against the current version and a non-destructive restore.
 - **Language tabs in the editor** — active languages appear as tabs, with an optional side-by-side comparison view against a reference language.
-- **Dark mode** — light/dark/auto toggle in settings, stored per browser, with no effect on other users or public legal pages.
+- **Dark mode** — light/dark/auto switch in the sidebar, stored per browser, with no effect on other users or public legal pages.
 - **Login protection** — failed login attempts are throttled per IP address (5 attempts / 15 minutes) to slow down brute-force attacks.
 - **Optional Two-Factor Authentication (TOTP)** — any user account (and, self-hosted, the admin account) can enable RFC 6238 two-factor auth with QR-code setup and one-time recovery codes. See [Two-Factor Authentication (TOTP)](#-two-factor-authentication-totp) below.
 - **HTTP caching for public legal texts** — the public viewer and JSON API send `ETag`/`Last-Modified`/`Cache-Control` and answer unchanged requests with `304 Not Modified`, so a traffic spike on a linked customer site doesn't hit the database on every request. An optional per-project file cache skips full re-rendering entirely for documents that haven't changed; previews are always excluded and served `private, no-store`.
@@ -109,14 +109,18 @@ One Paragrafy instance can serve an unlimited number of projects, each with its 
 ├── admin.php             # Admin dashboard, compliance matrix, webhook logs & settings
 ├── editor.php            # Language-tab editor with scheduled publishing & version history
 ├── install.php           # Interactive setup wizard for first installation
+├── changes.php           # Recent changes, change view & approval of proposed changes
 ├── db.php                # SQLite connection, migrations, webhooks, SMTP client & theming
+├── cache.php             # HTTP caching & optional file cache for public pages
 ├── totp.php               # TOTP two-factor auth: crypto, enrollment, verification, config locking
 ├── bin/
 │   ├── totp-reset-admin.php # Server-access-only emergency reset for a locked-out self-hosted admin
 │   └── check-translations.php # CI helper: keeps lang/*.php key sets in sync
 ├── composer.json / composer.lock # TOTP dependencies (spomky-labs/otphp, endroid/qr-code)
 ├── vendor/                # Composer dependencies (not committed — run `composer install`)
-├── assets/fonts/         # Self-hosted webfonts (Fraunces, Inter, JetBrains Mono) for admin/editor
+├── lang/                 # UI translations (de.php, en.php)
+├── tests/                # CLI tests (php tests/save-test.php, php tests/changes-test.php)
+├── assets/fonts/         # Self-hosted webfonts for admin area and public pages
 ├── Dockerfile            # Container image definition
 ├── docker-compose.yaml   # Docker Compose setup for container operation
 ├── docker-entrypoint.sh  # Fixes file permissions on the data volume at container start
@@ -204,7 +208,7 @@ Open your subdomain in the browser (e.g. `https://legal.yourdomain.com`). The **
 
 ## ⏱️ Cron Jobs
 
-These endpoints should be called regularly from outside so scheduled publications go live, backups are created, and webhooks get delivered. All are protected by a secret key (`?secret=...` query parameter), which you'll find pre-assembled under **Settings → Automation (Cron)** — and can regenerate there if needed.
+These endpoints should be called regularly from outside so scheduled publications go live, backups are created, and webhooks get delivered. All are protected by a secret key (`?secret=...` query parameter), which you'll find pre-assembled under **Settings → Backup & automation** — and can regenerate there if needed.
 
 ```bash
 # Publish scheduled changes (every minute, across all projects)
@@ -301,7 +305,7 @@ If a document isn't translated into the requested language yet, the response fal
 
 Both buttons look the same, so declining is as easy as accepting. Visitors must be able to change their mind: add a link such as `<a href="#cookie-settings">Cookie settings</a>` to your footer (or call `paragrafyConsent.open()`), it shows the banner again. `paragrafyConsent.get()` returns `accepted`, `declined` or `null`, and every decision fires the `paragrafy:consent` event on `document` with `detail.consent`. After a withdrawal your site has to stop the affected scripts itself, a page reload is the simplest way.
 
-**Consent proof logging** — simply embedding the banner does not by itself trigger a server-side log; consent logging must be enabled per project under **Settings → Consent Proof**. Once active, `/consent.js` sends an additional fire-and-forget request to `/api/consent-log` on every "Accept"/"Necessary only" click, creating a proof record containing:
+**Consent proof logging** — simply embedding the banner does not by itself trigger a server-side log; consent logging must be enabled per project under **Settings → Cookie banner**. Once active, `/consent.js` sends an additional fire-and-forget request to `/api/consent-log` on every "Accept"/"Necessary only" click, creating a proof record containing:
 
 - timestamp and action (accepted/rejected)
 - an **anonymized** IP address (last octet zeroed for IPv4, last 80 bits zeroed for IPv6) — the full IP is never stored
@@ -309,7 +313,7 @@ Both buttons look the same, so declining is as easy as accepting. Visitors must 
 - a random consent ID (also stored in the website's `localStorage` as `paragrafy_consent_id`, for correlation)
 - a SHA-256 hash of the banner text shown at that time (proof of *what* was accepted)
 
-Viewable and exportable as CSV under **Admin → Consent Proof** (`/admin/consent-log`). A retention period in days can be configured under **Settings → Consent Proof** (default: 1095 days / ~3 years, `0` = unlimited); expired entries are cleaned up automatically during the daily rolling-backup cron (`/api/cron/backup`) — no extra cron job needed.
+Viewable and exportable as CSV under **Admin → Consent Records** (`/admin/consent-log`). A retention period in days can be configured under **Settings → Cookie banner** (default: 1095 days / ~3 years, `0` = unlimited); expired entries are cleaned up automatically during the daily rolling-backup cron (`/api/cron/backup`) — no extra cron job needed.
 
 > This is a technical aid for record-keeping, not legal advice — whether and how long retention makes sense or is required for your specific case should be reviewed individually.
 
@@ -319,11 +323,11 @@ Viewable and exportable as CSV under **Admin → Consent Proof** (`/admin/consen
 
 Updates are straightforward — schema changes run automatically on the first request after updating:
 
-1. **Before updating:** create a backup (Settings → Backup & Export, or back up `/backups` for Docker).
+1. **Before updating:** create a backup (Settings → Backup & automation, or back up `/backups` for Docker).
 2. **Apache:** copy new files over the old ones, or `git pull` — don't overwrite/delete `config.php`, `paragrafy_data.sqlite`, or `/backups`. Then run `composer install --no-dev --optimize-autoloader` (see [bare-metal setup](#option-b-apache--bare-metal) above) — needed since the 2FA release to pull in the TOTP libraries; harmless to re-run on every update either way.
    **Docker:** `git pull` in your local checkout first, then `docker compose up -d --build` — the image is built from local code, so `--build` alone without a prior `git pull` still uses the old state. `config.php`, `paragrafy_data.sqlite`, `/backups`, and `.env.local` are preserved automatically via the `data` volume. `composer install` runs automatically as part of the image build, nothing to do manually.
 3. On the next page load, `ensure_schema_migrations()` automatically creates any missing tables and columns (e.g. `users`, `audit_log`, `translation_versions`, `webhook_queue`, `sso_nonces`, TOTP columns on `users`, new columns on `projects`) — no manual migration script needed.
-4. Existing installations without a `cron_secret` in `config.php` get one generated automatically on the first call to a `/api/cron/...` endpoint (visible under Settings → Automation). Same self-healing pattern for `totp_encryption_key`, generated the first time anyone sets up 2FA.
+4. Existing installations without a `cron_secret` in `config.php` get one generated automatically on the first call to a `/api/cron/...` endpoint (visible under Settings → Backup & automation). Same self-healing pattern for `totp_encryption_key`, generated the first time anyone sets up 2FA.
 
 There have been no breaking changes to date that require manual intervention beyond the automatic migration.
 
@@ -335,9 +339,10 @@ Paragrafy is fully open source (AGPL-3.0) and free to self-host with the complet
 
 | | Self-Hosted | Managed Cloud |
 |---|---|---|
-| Cost | Free, forever | From €7.99/month |
+| Cost | Free, forever | From €8 per project/month, less per project the more you run |
 | Feature set | Full | Full (identical for user accounts) |
 | Admin account access | Password login, optionally + TOTP | SSO from the SaaS dashboard (password login disabled, no TOTP needed) |
+| AI agent access (MCP) | – | Included, see [AI Access](https://docs.paragrafy.cloud/en/managed-cloud/mcp/) |
 | Infrastructure | Your own server, Docker or bare metal | Hosted for you, incl. SSL |
 | Data ownership | Fully yours | Yours, hosted by Paragrafy |
 | Support | Community (GitHub) | Included |
